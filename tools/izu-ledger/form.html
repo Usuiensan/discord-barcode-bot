@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>伊豆旅行 画像読み取り</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#f6f6f4;color:#222}
+h1{font-size:20px} label{display:block;margin:14px 0 4px;font-weight:600}
+input,textarea,button{font-size:17px;padding:10px;width:100%;box-sizing:border-box;border:1px solid #bbb;border-radius:8px;background:#fff}
+button{background:#1a6b4a;color:#fff;border:none;font-weight:700;margin-top:18px}
+button.sub{background:#555}
+video{width:100%;border-radius:8px;background:#000}
+.item{border-top:1px solid #ddd;padding:8px 0}.item .row{display:flex;gap:6px;align-items:center;margin:4px 0}
+.item input{padding:8px}.item .nm{flex:1}.item .up{width:96px}.item .qt{width:64px;text-align:center}
+.item button{width:auto;margin:0;padding:8px 14px}.item .step{background:#1a6b4a;font-size:20px;line-height:1}
+.item .del{background:#a33}.item .sub{font-weight:700;margin-left:auto}
+#msg{white-space:pre-wrap;margin-top:12px} .card{background:#fff;border-radius:10px;padding:12px;margin-top:16px}
+small{color:#666}
+</style></head><body>
+<h1>伊豆旅行 画像読み取り</h1>
+<div id="app">
+<div class="card"><b>バーコード連続読み取り</b><br>
+<small>カメラでJANを次々読むと明細に積まれます。同じコードは数量が増えます。カメラが使えない場合はバーコード写真から読み取れます。</small>
+<video id="cam" playsinline muted hidden></video>
+<button class="sub" id="scanBtn">カメラ開始</button>
+<label>バーコード写真から読み取る</label>
+<input id="barcodePhoto" type="file" accept="image/*" capture="environment">
+<div id="scanMsg"></div>
+<div id="items"></div>
+<div id="itemsTotal"></div></div>
+
+<div class="card"><b>レシート写真・AI認識</b><br>
+<small>写真から店名・合計・明細をAIで読み取ります（失敗時は端末内OCR）。金額は必ず確認してください。</small>
+<input id="photo" type="file" accept="image/*" capture="environment">
+<div id="ocrMsg"></div>
+<div id="aiCandidate"></div></div>
+
+<div class="card"><b>レシート風テキスト（Discord貼付用）</b>
+<textarea id="receiptText" rows="12" readonly></textarea>
+<button class="sub" id="genText">テキスト生成</button>
+<button id="copyText">コピーする</button></div>
+<div id="msg"></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+// The long secret is in this page's URL path; API calls stay under it.
+const BASE=location.pathname.replace(/\/?$/,'/');
+let items=[], ocrStore='', ocrTotal=null;
+async function api(path,opt={}){return fetch(BASE+path.replace(/^\//,''),opt);}
+
+// ---- ZXing loader with CDN fallback (iOS Chrome/WKWebView included) ----
+let zxingPromise=null;
+function loadScript(src){return new Promise((resolve,reject)=>{
+  const s=document.createElement('script');s.src=src;s.onload=resolve;s.onerror=reject;
+  document.head.appendChild(s);});}
+async function loadZXing(){
+  if(window.ZXingBrowser)return window.ZXingBrowser;
+  if(!zxingPromise)zxingPromise=(async()=>{
+    for(const src of [
+      'https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/umd/zxing-browser.min.js',
+      'https://unpkg.com/@zxing/browser@0.1.5/umd/zxing-browser.min.js']){
+      try{await loadScript(src);if(window.ZXingBrowser)return window.ZXingBrowser;}catch{}
+    }
+    return null;
+  })();
+  return zxingPromise;
+}
+
+// ---- barcode scan ----
+let stream=null,scanning=false,lastCode='',lastAt=0;
+async function addCode(code){
+  code=String(code||'').replace(/\D/g,'');
+  if(!code)return;
+  const now=Date.now();
+  if(code===lastCode&&now-lastAt<1500)return;
+  lastCode=code;lastAt=now;
+  const found=items.find(i=>i.jan===code);
+  if(found){found.qty++;renderItems();return;}
+  const item={jan:code,name:'照会中…',qty:1,unitPrice:0};items.push(item);renderItems();
+  try{const r=await api('/api/jan?code='+encodeURIComponent(code));const d=await r.json();
+    item.name=d.name||code; if(d.amount)item.unitPrice=d.amount;
+    if(d.priceNote)item.note=d.priceNote;
+  }catch{item.name=code;}
+  renderItems();
+}
+function renderItems(){
+  $('items').innerHTML=items.map((i,idx)=>`<div class="item">
+    <div class="row"><input class="nm" value="${i.name.replaceAll('"','&quot;')}" data-i="${idx}" data-k="name" aria-label="商品名">
+    <button class="del" data-del="${idx}" aria-label="削除">×</button></div>
+    <div class="row"><label>単価<input class="up" type="number" min="0" inputmode="numeric" value="${i.unitPrice}" data-i="${idx}" data-k="unitPrice"></label>
+    <button class="step" data-dec="${idx}" aria-label="個数を減らす">−</button>
+    <input class="qt" type="number" min="1" max="999" inputmode="numeric" value="${i.qty}" data-i="${idx}" data-k="qty" aria-label="個数">
+    <button class="step" data-inc="${idx}" aria-label="個数を増やす">＋</button>
+    <span class="sub">小計 ${(i.qty*i.unitPrice).toLocaleString()}円</span></div>
+    ${i.note?`<small>${i.jan} ${i.note}</small>`:''}</div>`).join('');
+  document.querySelectorAll('#items input').forEach(el=>el.onchange=()=>{
+    const i=items[Number(el.dataset.i)];
+    if(el.dataset.k==='name')i.name=el.value;
+    else if(el.dataset.k==='qty')i.qty=Math.max(1,Math.min(999,Math.round(Number(el.value)||1)));
+    else i.unitPrice=Math.max(0,Math.round(Number(el.value)||0));
+    renderItems();});
+  document.querySelectorAll('#items [data-del]').forEach(el=>el.onclick=()=>{items.splice(Number(el.dataset.del),1);renderItems();});
+  document.querySelectorAll('#items [data-inc]').forEach(el=>el.onclick=()=>{const i=items[Number(el.dataset.inc)];i.qty=Math.min(999,i.qty+1);renderItems();});
+  document.querySelectorAll('#items [data-dec]').forEach(el=>el.onclick=()=>{const i=items[Number(el.dataset.dec)];i.qty=Math.max(1,i.qty-1);renderItems();});
+  const total=items.reduce((sum,i)=>sum+i.qty*i.unitPrice,0);
+  $('itemsTotal').textContent=items.length?`明細合計 ${total.toLocaleString()}円`:'';
+}
+$('scanBtn').onclick=async()=>{
+  if(scanning){stopScan();return;}
+  // iOS Chrome has no BarcodeDetector; ZXing is the normal path there.
+  // Never gate on BarcodeDetector presence alone.
+  if(!navigator.mediaDevices?.getUserMedia){
+    $('scanMsg').textContent='このブラウザではカメラ映像を使えません。下の「バーコード写真から読み取る」を使ってください。';
+    return;
+  }
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    const video=$('cam');video.srcObject=stream;video.hidden=false;await video.play();
+    scanning=true;$('scanBtn').textContent='カメラ停止';$('scanMsg').textContent='';
+    if('BarcodeDetector' in window){
+      const det=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e']});
+      (async()=>{while(scanning){try{const codes=await det.detect(video);
+        for(const c of codes)await addCode(c.rawValue);}catch{}
+        await new Promise(r=>setTimeout(r,250));}})();
+    }else{
+      const ZXingBrowser=await loadZXing();
+      if(ZXingBrowser){
+        const reader=new ZXingBrowser.BrowserMultiFormatReader();
+        window._zxingReader=reader;
+        await reader.decodeFromVideoElement(video,(result)=>{if(result)addCode(result.getText());});
+      }else{
+        stopScan();
+        $('scanMsg').textContent='バーコード読み取りライブラリを読み込めませんでした。下の「バーコード写真から読み取る」を使ってください。';
+      }
+    }
+  }catch(e){
+    stopScan();
+    $('scanMsg').textContent='カメラを使えません（'+e.message+'）。下の「バーコード写真から読み取る」を使ってください。';
+  }
+};
+function stopScan(){scanning=false;stream?.getTracks().forEach(t=>t.stop());stream=null;
+  try{window._zxingReader?.reset?.();}catch{}
+  $('cam').hidden=true;$('scanBtn').textContent='カメラ開始';}
+
+// ---- barcode decode from a still photo (fallback for any browser) ----
+$('barcodePhoto').onchange=async()=>{
+  const file=$('barcodePhoto').files[0];if(!file)return;
+  $('scanMsg').textContent='バーコード写真を解析中…';
+  try{
+    let code=null;
+    if('BarcodeDetector' in window){
+      const det=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e']});
+      const bmp=await createImageBitmap(file);
+      const codes=await det.detect(bmp);
+      if(codes.length)code=codes[0].rawValue;
+    }
+    if(!code){
+      const ZXingBrowser=await loadZXing();
+      if(!ZXingBrowser)throw new Error('読み取りライブラリを読み込めませんでした');
+      const url=URL.createObjectURL(file);
+      try{
+        const reader=new ZXingBrowser.BrowserMultiFormatReader();
+        const result=await reader.decodeFromImageUrl(url);
+        code=result.getText();
+      }finally{URL.revokeObjectURL(url);}
+    }
+    if(!code)throw new Error('バーコードが見つかりませんでした');
+    await addCode(code);
+    $('scanMsg').textContent='読み取りました: '+code;
+  }catch(e){$('scanMsg').textContent='読み取れませんでした: '+e.message;}
+  $('barcodePhoto').value='';
+};
+
+// ---- receipt AI recognition (server relay), Tesseract fallback ----
+// Existing barcode items are never silently erased or duplicated: when
+// they exist, AI items are shown as a candidate to replace/append/ignore.
+let aiPendingItems=null;
+function applyAiItems(list,mode){
+  const mapped=list.map(i=>({jan:'',name:i.name,qty:i.qty,
+    unitPrice:i.unitPrice??(i.subtotal!=null?Math.round(i.subtotal/i.qty):0),
+    note:'AI認識'}));
+  items=mode==='replace'?mapped:items.concat(mapped);
+  aiPendingItems=null;$('aiCandidate').innerHTML='';
+  renderItems();
+}
+async function receiptAi(canvas){
+  const r=await api('/api/receipt-ai',{method:'POST',
+    headers:{'content-type':'application/json'},
+    body:JSON.stringify({image:canvas.toDataURL('image/jpeg',0.85)})});
+  const d=await r.json().catch(()=>null);
+  if(!r.ok||!d)throw new Error(d?.error||('HTTP '+r.status));
+  if(d.store)ocrStore=d.store;
+  if(d.total!=null)ocrTotal=d.total;
+  let note='';
+  if(d.discrepancy!=null)note=`（明細合計と${Math.abs(d.discrepancy).toLocaleString()}円差あり・要確認）`;
+  if(d.items?.length){
+    if(!items.length){applyAiItems(d.items,'replace');}
+    else{
+      aiPendingItems=d.items;
+      $('aiCandidate').innerHTML=`<p>AI明細${d.items.length}件を読み取りました。既存のバーコード明細${items.length}件があります。</p>
+      <button class="sub" id="aiReplace">AI明細で置き換え</button>
+      <button class="sub" id="aiAppend">AI明細を追加</button>
+      <button class="sub" id="aiIgnore">AI明細を使わない</button>`;
+      $('aiReplace').onclick=()=>applyAiItems(aiPendingItems,'replace');
+      $('aiAppend').onclick=()=>applyAiItems(aiPendingItems,'append');
+      $('aiIgnore').onclick=()=>{aiPendingItems=null;$('aiCandidate').innerHTML='';};
+    }
+  }
+  $('ocrMsg').textContent=`AI認識: 店名=${ocrStore||'不明'} 合計=${ocrTotal!=null?ocrTotal.toLocaleString()+'円':'不明'}${note}（要確認）`;
+}
+$('photo').onchange=async()=>{
+  const file=$('photo').files[0];if(!file)return;
+  const img=await createImageBitmap(file);
+  const scale=Math.min(1,1600/Math.max(img.width,img.height));
+  const canvas=document.createElement('canvas');
+  canvas.width=img.width*scale;canvas.height=img.height*scale;
+  canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+  $('ocrMsg').textContent='AI認識中…';
+  try{await receiptAi(canvas);$('photo').value='';return;}
+  catch(e){$('ocrMsg').textContent='AI認識失敗（'+e.message+'）。端末内OCRへ切り替えます…';}
+  try{
+    const {data}=await Tesseract.recognize(canvas,'jpn+eng');
+    const text=data.text;
+    const lines=text.split('\n').map(s=>s.trim()).filter(Boolean);
+    const store=lines.find(l=>/[ぁ-んァ-ヶ一-龠A-Za-z]{2,}/.test(l)&&!/\d{3,}/.test(l));
+    let total=null;
+    for(const line of lines){
+      if(/合計|総計|お会計|請求|TOTAL/i.test(line)){
+        const nums=[...line.replaceAll(',','').matchAll(/(\d{2,7})/g)].map(m=>Number(m[1]));
+        if(nums.length)total=Math.max(...nums);
+      }
+    }
+    if(!total){const nums=[...text.replaceAll(',','').matchAll(/[¥￥](\d{2,7})/g)].map(m=>Number(m[1]));
+      if(nums.length)total=Math.max(...nums);}
+    if(store)ocrStore=store.slice(0,40);
+    if(total)ocrTotal=total;
+    $('ocrMsg').textContent=`端末内OCR結果: 店名=${ocrStore||'不明'} 合計=${ocrTotal?ocrTotal.toLocaleString()+'円':'不明'}（要確認）`;
+  }catch(e){$('ocrMsg').textContent='OCR失敗: '+e.message;}
+  $('photo').value='';
+};
+
+function buildReceiptText(){
+  const lines=['```'];
+  if(ocrStore)lines.push(ocrStore);
+  if(ocrStore&&items.length)lines.push('----------------');
+  for(const i of items)lines.push(`${i.name} ${i.unitPrice.toLocaleString()}円×${i.qty}＝${(i.qty*i.unitPrice).toLocaleString()}円`);
+  const itemsTotal=items.reduce((sum,i)=>sum+i.qty*i.unitPrice,0);
+  if(items.length)lines.push('----------------');
+  if(items.length&&ocrTotal!=null&&ocrTotal!==itemsTotal){
+    lines.push(`明細合計：${itemsTotal.toLocaleString()}円`);
+    lines.push(`合計（レシート）：${ocrTotal.toLocaleString()}円`,'```');
+  }else{
+    const total=items.length?itemsTotal:(ocrTotal||0);
+    lines.push(`合計：${total.toLocaleString()}円`,'```');
+  }
+  return lines.join('\n');
+}
+$('genText').onclick=()=>{$('receiptText').value=buildReceiptText();};
+$('copyText').onclick=async()=>{if(!$('receiptText').value)$('receiptText').value=buildReceiptText();
+  try{await navigator.clipboard.writeText($('receiptText').value);$('msg').textContent='コピーしました。Discordに貼ってください。';}
+  catch{$('receiptText').select();document.execCommand('copy');$('msg').textContent='コピーしました。';}};
+</script></body></html>

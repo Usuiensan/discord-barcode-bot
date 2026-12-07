@@ -6,7 +6,9 @@ import {
   decodeInstoreCode,
   decodeTwoRowDiscount,
   gs1CheckDigit,
+  inspectCheckDigit,
   isSeiyuCvpCode,
+  lookupJan,
   parseJanCode,
   parseJanCodes,
   priceCheckDigit4
@@ -112,14 +114,19 @@ test('24-digit Cosmos (27) and Maizuru (0000) formats decode accurately', () => 
   assert.equal(dCosmos.baseJan, '4901737832147');
   assert.equal(dCosmos.discountRate, 30);
   assert.equal(dCosmos.expiry, null);
+  // Cosmos kind digit (index 15) must be '2'
+  assert.equal(decodeInstoreCode('274901737832147930991231'), null);
+  assert.equal(parseJanCode('274901737832147930991231').checkDigitOk, false);
 
-  const body0000 = '00004901737832147100020';
-  const maizuru = body0000 + String(gs1CheckDigit(body0000));
+  // Real Maizuru sample: 0000 + JAN-13 + '2' (% off) + 00020 (20%) + CD
+  const maizuru = '000049625022070102000204';
   assert.equal(classifyJanCode(maizuru).kind, '値引きコード（24桁・0000前置形式）');
   const dMaizuru = decodeInstoreCode(maizuru);
-  assert.equal(dMaizuru.baseJan, '4901737832147');
+  assert.equal(dMaizuru.baseJan, '4962502207010');
   assert.equal(dMaizuru.discountKind, '割引');
   assert.equal(dMaizuru.discountRate, 20);
+  const badKindBody = '00004901737832147100020';
+  assert.equal(decodeInstoreCode(badKindBody + String(gs1CheckDigit(badKindBody))), null);
 });
 
 test('Seiyu CVP (499) and Famima Eco (51) UPC-A codes', () => {
@@ -170,4 +177,80 @@ test('18-digit Korean time barcode, Toraya discount, and 14-digit Takayoshi ITF-
 
   assert.equal(classifyJanCode('02012345678902').kind, 'ITF-14（産直・独自インストア）');
   assert.equal(classifyJanCode('04987081753352').kind, 'GTIN-14（調剤包装単位）');
+});
+
+test('all 9 two-row EAN-13 prefix pairs (including 21+22, 24+29, 28+29) decode', () => {
+  // Real samples from barcode_analysis_report.md §2-3
+  const fressay = decodeTwoRowDiscount('2802441140028', '2998100002780');
+  assert.equal(fressay.baseJan, '0244114002981');
+  assert.equal(fressay.newPrice, 278);
+
+  const aprice = decodeTwoRowDiscount('2449726015505', '2902300000279');
+  assert.equal(aprice.baseJan, '4972601550023');
+  assert.equal(aprice.newPrice, 27);
+
+  const pair2122 = decodeTwoRowDiscount('2149037280714', '2223800002007');
+  assert.equal(pair2122.baseJan, '4903728071238');
+  assert.equal(pair2122.newPrice, 200);
+});
+
+test('inspectCheckDigit matches parseJanCode for bad outer CD and bad 92-form price CD', () => {
+  // Standard 20-digit with corrupted final (20th) CD: expected trailing digit is 0, not 1
+  const bad20 = '45168688822081000501';
+  assert.equal(parseJanCode(bad20).checkDigitOk, false);
+  assert.deepEqual(inspectCheckDigit(bad20), { ok: false, expected: 0 });
+  assert.equal(decodeInstoreCode(bad20), null);
+
+  // 20-digit 09 prefix with corrupted final CD
+  const body09 = '0949017378321473198';
+  const goodCd09 = gs1CheckDigit(body09);
+  const bad09 = body09 + String((goodCd09 + 1) % 10);
+  assert.equal(parseJanCode(bad09).checkDigitOk, false);
+  assert.deepEqual(inspectCheckDigit(bad09), { ok: false, expected: goodCd09 });
+  assert.equal(decodeInstoreCode(bad09), null);
+
+  // 24-digit 92-form with valid outer CD & base JAN, but wrong 4th-digit price CD
+  const badPcdBody = '92200000100284423302785';
+  const badPcd92 = badPcdBody + String(gs1CheckDigit(badPcdBody));
+  assert.equal(parseJanCode(badPcd92).checkDigitOk, false);
+  assert.deepEqual(inspectCheckDigit(badPcd92), { ok: false, expected: null });
+
+  // 22-digit discount with corrupted final CD
+  const bad22 = '4901737832147030000503';
+  assert.equal(parseJanCode(bad22).checkDigitOk, false);
+  assert.deepEqual(inspectCheckDigit(bad22), { ok: false, expected: 2 });
+});
+
+test('lookupJan resolves embedded base JAN for all discount formats and rejects 18-digit logistics', async () => {
+  const seen = [];
+  const fetchJsonFn = async (url) => {
+    const jan = new URL(url).searchParams.get('jan_code');
+    seen.push(jan);
+    return { hits: [{ name: 'テスト商品', price: 200, janCode: jan, brand: { name: 'テスト' } }] };
+  };
+  const opts = { yahooAppId: 'y', fetchJsonFn };
+
+  const body09 = '0949017378321473198';
+  const code09 = body09 + String(gs1CheckDigit(body09));
+  const body22 = '223001984901737832147';
+  const code22 = body22 + String(gs1CheckDigit(body22));
+  const body40 = '404901737832147200030';
+  const code40 = body40 + String(gs1CheckDigit(body40));
+  const cosmos24 = '274901281502572230991231';
+  const maizuru24 = '000049625022070102000204';
+  const body26 = '4901737832147999999010030';
+  const code26 = body26 + String(gs1CheckDigit(body26));
+  const toraya18 = '490199005042580086';
+
+  assert.equal((await lookupJan(code09, opts)).jan, '4901737832147');
+  assert.equal((await lookupJan(code22, opts)).jan, '4901737832147');
+  assert.equal((await lookupJan(code40, opts)).jan, '4901737832147');
+  assert.equal((await lookupJan(cosmos24, opts)).jan, '4901281502572');
+  assert.equal((await lookupJan(maizuru24, opts)).jan, '4962502207010');
+  assert.equal((await lookupJan(code26, opts)).jan, '4901737832147');
+  assert.equal((await lookupJan(toraya18, opts)).jan, '4901990050425');
+
+  // 18-digit logistics code must never query external sources
+  const fail = async () => { throw new Error('must not query for logistics'); };
+  assert.equal(await lookupJan('995834011070316231', { yahooAppId: 'y', fetchJsonFn: fail, fetchTextFn: fail }), null);
 });

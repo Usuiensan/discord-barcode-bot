@@ -7,11 +7,12 @@
   "scripts": {
     "start": "node src/index.js",
     "test": "node --test",
-    "check": "node --check src/index.js && node --check src/config.js && node --check src/janLookup.js && node --check src/drugPrice.js && node --check src/printQueueFormatter.js && node --check src/discordMessageOptions.js"
+    "check": "node --check src/index.js && node --check src/config.js && node --check src/janLookup.js && node --check src/drugPrice.js && node --check src/printQueueFormatter.js && node --check src/discordMessageOptions.js && node --check tools/izu-ledger/server.mjs && node --check tools/izu-ledger/slipEscpos.mjs && node --check tools/izu-ledger/poller.mjs"
   },
   "dependencies": {
     "discord.js": "^14.15.3",
-    "dotenv": "^16.4.5"
+    "dotenv": "^16.4.5",
+    "iconv-lite": "^0.7.3"
   },
   "engines": {
     "node": ">=20"

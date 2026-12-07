@@ -14,7 +14,7 @@ export function buildPrintQueueMessage(result, options = {}) {
   const code = String(result?.jan ?? '').trim();
   const title = String(result?.shortName || result?.name || code).trim();
   const maker = result?.maker && result.maker !== '不明' ? String(result.maker).trim() : '';
-  const priceLine = result?.price ? priceText(result.price) : '';
+  const priceLine = result?.price ? priceText(result) : '';
   const barcodeType = inferPrinterBarcodeType(code);
 
   const lines = [`**${title}**`];

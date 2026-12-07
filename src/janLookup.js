@@ -131,7 +131,9 @@ estimated: false
 };
 }
 
-const TWO_ROW_PREFIX_PAIRS = new Set(['10:11', '18:19', '21:29', '23:24', '24:25', '25:26']);
+const TWO_ROW_PREFIX_PAIRS = new Set([
+  '10:11', '18:19', '21:22', '21:29', '23:24', '24:25', '24:29', '25:26', '28:29'
+]);
 
 export function decodeTwoRowDiscount(codeA, codeB) {
 const a = String(codeA ?? '');
@@ -150,15 +152,22 @@ const isYenOff = kindCode === '20';
 const isNewPrice = kindCode === '00';
 if (!isPercent && !isYenOff && !isNewPrice) return null;
 if (isPercent && value > 99) return null;
+const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const finalPrice = isNewPrice
+  ? value
+  : basePrice
+    ? (isPercent ? Math.round(basePrice * (100 - value) / 100) : Math.max(basePrice - value, 0))
+    : null;
 return {
 isDiscountLabel: true,
 twoRow: true,
 baseJan,
+basePrice,
 discountKind: isPercent ? '割引' : isYenOff ? '値引' : '売価変更',
 discountRate: isPercent ? value : null,
 discountAmount: isYenOff ? value : null,
 newPrice: isNewPrice ? value : null,
-finalPrice: isNewPrice ? value : null,
+finalPrice,
 estimated: false
 };
 };
@@ -367,10 +376,10 @@ if (code.length === 26) {
 return { kind: '見切り・値引きコード（26桁）', detail: '元13桁＋期限MMDDHH（999999=無期限）＋種別2桁（1の位: 1=%引, 2=円引, 3=売価変更）＋値4桁＋C/D。' };
 }
 if (code.length === 24) {
-if (code.startsWith('27') && isValidJanCheckDigit(code.slice(2, 15))) {
+if (code.startsWith('27') && code[15] === '2' && isValidJanCheckDigit(code.slice(2, 15))) {
 return { kind: '値引きコード（24桁・ドラッグコスモス形式）', detail: '27＋元JAN13桁＋2(%引)＋割引率2桁＋期限YYMMDD（991231=無期限）。' };
 }
-if (code.startsWith('0000') && isValidJanCheckDigit(code.slice(4, 17)) && isValidGs1CheckDigit(code)) {
+if (code.startsWith('0000') && isValidJanCheckDigit(code.slice(4, 17))) {
 return { kind: '値引きコード（24桁・0000前置形式）', detail: '0000＋元JAN13桁＋種別1桁＋値5桁＋C/D。' };
 }
 const tail = classifyJanCode(code.slice(11));
@@ -443,24 +452,72 @@ return { kind: '8桁コード', detail: '店舗独自のインストアコード
 return { kind: '不明', detail: '' };
 }
 
+// Single source of truth for check-digit validation and expected trailing digit
+// used by both parseJanCode() and Discord embed rendering.
+export function inspectCheckDigit(jan) {
+const code = String(jan ?? '');
+if ((code.length === 22 || code.length === 24) && code.startsWith('92')) {
+const wholeOk = isValidGs1CheckDigit(code);
+const baseOk = isValidJanCheckDigit(code.slice(-14, -1));
+const pcdOk = code.length === 24 ? priceCheckDigit4(code.slice(6, 10)) === Number(code[3]) : true;
+const expected = gs1CheckDigit(code.slice(0, -1));
+return { ok: wholeOk && baseOk && pcdOk, expected: wholeOk ? null : expected };
+}
+if (code.length === 26) {
+const wholeOk = isValidGs1CheckDigit(code);
+const baseOk = isValidJanCheckDigit(code.slice(0, 13));
+const expected = gs1CheckDigit(code.slice(0, -1));
+return { ok: wholeOk && baseOk, expected: wholeOk ? null : expected };
+}
+if (code.length === 22) {
+if (isJanPlusDiscount22(code)) return { ok: true, expected: null };
+const wholeOk = isValidGs1CheckDigit(code);
+const expected = gs1CheckDigit(code.slice(0, -1));
+return { ok: false, expected: wholeOk ? null : expected };
+}
+if (isDiscountCode8(code)) return { ok: true, expected: null };
+if (code.length === 24 && code.startsWith('27')) {
+return { ok: code[15] === '2' && isValidJanCheckDigit(code.slice(2, 15)), expected: null };
+}
+if (code.length === 24 && code.startsWith('0000')) {
+const wholeOk = isValidGs1CheckDigit(code);
+const baseOk = isValidJanCheckDigit(code.slice(4, 17));
+const expected = gs1CheckDigit(code.slice(0, -1));
+return { ok: wholeOk && baseOk, expected: wholeOk ? null : expected };
+}
+if (code.length === 24) {
+const base = code.slice(11);
+const ok = isValidJanCheckDigit(base);
+return { ok, expected: ok ? null : expectedCheckDigit(base) };
+}
+if (code.length === 20 && code.startsWith('09')) {
+const wholeOk = isValidGs1CheckDigit(code);
+const baseOk = isValidJanCheckDigit(code.slice(2, 15));
+const expected = gs1CheckDigit(code.slice(0, -1));
+return { ok: wholeOk && baseOk, expected: wholeOk ? null : expected };
+}
+if (code.length === 20 && code.startsWith('15')) {
+const wholeOk = isValidGs1CheckDigit(code);
+const expected = gs1CheckDigit(code.slice(0, -1));
+return { ok: wholeOk, expected: wholeOk ? null : expected };
+}
+if (code.length === 20) {
+const wholeOk = isValidGs1CheckDigit(code);
+const baseOk = isValidJanCheckDigit(code.slice(0, 13));
+const expected = gs1CheckDigit(code.slice(0, -1));
+return { ok: wholeOk && baseOk, expected: wholeOk ? null : expected };
+}
+if (code.length === 18) {
+return { ok: isValidJanCheckDigit(code.slice(0, 13)), expected: null };
+}
+const ok = isValidJanCheckDigit(code);
+return { ok, expected: ok ? null : expectedCheckDigit(code) };
+}
+
 export function parseJanCode(text) {
 const jan = normalizeJanInput(text);
 if (!jan) return null;
-if ((jan.length === 22 || jan.length === 24) && jan.startsWith('92')) {
-const pcdOk = jan.length === 24 ? priceCheckDigit4(jan.slice(6, 10)) === Number(jan[3]) : true;
-return { jan, checkDigitOk: isValidGs1CheckDigit(jan) && isValidJanCheckDigit(jan.slice(-14, -1)) && pcdOk };
-}
-if (jan.length === 26) return { jan, checkDigitOk: isValidGs1CheckDigit(jan) && isValidJanCheckDigit(jan.slice(0, 13)) };
-if (isJanPlusDiscount22(jan)) return { jan, checkDigitOk: true };
-if (isDiscountCode8(jan)) return { jan, checkDigitOk: true };
-if (jan.length === 24 && jan.startsWith('27')) return { jan, checkDigitOk: isValidJanCheckDigit(jan.slice(2, 15)) };
-if (jan.length === 24 && jan.startsWith('0000')) return { jan, checkDigitOk: isValidGs1CheckDigit(jan) && isValidJanCheckDigit(jan.slice(4, 17)) };
-if (jan.length === 24) return { jan, checkDigitOk: isValidJanCheckDigit(jan.slice(11)) };
-if (jan.length === 20 && jan.startsWith('09')) return { jan, checkDigitOk: isValidGs1CheckDigit(jan) && isValidJanCheckDigit(jan.slice(2, 15)) };
-if (jan.length === 20 && jan.startsWith('15')) return { jan, checkDigitOk: isValidGs1CheckDigit(jan) };
-if (jan.length === 20) return { jan, checkDigitOk: isValidJanCheckDigit(jan.slice(0, 13)) && isValidGs1CheckDigit(jan) };
-if (jan.length === 18) return { jan, checkDigitOk: isValidJanCheckDigit(jan.slice(0, 13)) };
-return { jan, checkDigitOk: isValidJanCheckDigit(jan)};
+return { jan, checkDigitOk: inspectCheckDigit(jan).ok };
 }
 
 export function parseJanCodes(text) {
@@ -549,6 +606,35 @@ if (price > 0) return { isDiscountLabel: true, discountKind: '売価変更（税
 }
 return null;
 }
+const isGs1Discount = (code.length === 22 || code.length === 24) && code.startsWith('92');
+if (isGs1Discount) {
+const baseJan = code.slice(-14, -1);
+if (!isValidJanCheckDigit(baseJan)) return null;
+const kindDigit = code[2];
+const value = Number(code.slice(4, code.length - 14));
+const baseKind = classifyJanCode(baseJan).kind;
+const basePrice = baseKind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const discountKind = kindDigit === '1' ? '値引' : kindDigit === '2' ? '割引' : kindDigit === '3' ? '価格変更' : null;
+if (!discountKind || !value) return null;
+let finalPrice = null;
+if (kindDigit === '3') finalPrice = value;
+else if (basePrice) {
+if (kindDigit === '2') finalPrice = Math.round(basePrice * (100 - value) / 100);
+else if (kindDigit === '1') finalPrice = Math.max(basePrice - value, 0);
+}
+return {
+isDiscountLabel: true,
+gs1Discount: true,
+discountKind,
+discountRate: kindDigit === '2' ? value : null,
+discountAmount: kindDigit === '1' ? value : null,
+newPrice: kindDigit === '3' ? value : null,
+estimated: kindDigit === '1',
+baseJan,
+basePrice,
+finalPrice
+};
+}
 if (isJanPlusDiscount22(code)) {
 if (code.startsWith('22') && isValidJanCheckDigit(code.slice(8, 21))) {
 const baseJan = code.slice(8, 21);
@@ -602,7 +688,7 @@ finalPrice: isNewPrice ? value : basePrice ? (isPercent ? Math.round(basePrice *
 };
 }
 if (code.length === 26) {
-if (!isValidJanCheckDigit(code.slice(0, 13))) return null;
+if (!isValidJanCheckDigit(code.slice(0, 13)) || !isValidGs1CheckDigit(code)) return null;
 const baseJan = code.slice(0, 13);
 const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
 const rawExpiry = code.slice(13, 19);
@@ -627,55 +713,38 @@ expiry,
 markdownFlag: flag
 };
 }
-const isGs1Discount = (code.length === 22 || code.length === 24) && code.startsWith('92');
-if (isGs1Discount) {
-const baseJan = code.slice(-14, -1);
-if (!isValidJanCheckDigit(baseJan)) return null;
-const kindDigit = code[2];
-const value = Number(code.slice(4, code.length - 14));
-const baseKind = classifyJanCode(baseJan).kind;
-const basePrice = baseKind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
-const discountKind = kindDigit === '1' ? '値引' : kindDigit === '2' ? '割引' : kindDigit === '3' ? '価格変更' : null;
-if (!discountKind || !value) return null;
-let finalPrice = null;
-if (kindDigit === '3') finalPrice = value;
-else if (basePrice) {
-if (kindDigit === '2') finalPrice = Math.round(basePrice * (100 - value) / 100);
-else if (kindDigit === '1') finalPrice = Math.max(basePrice - value, 0);
-}
-return {
-isDiscountLabel: true,
-gs1Discount: true,
-discountKind,
-discountRate: kindDigit === '2' ? value : null,
-discountAmount: kindDigit === '1' ? value : null,
-newPrice: kindDigit === '3' ? value : null,
-estimated: kindDigit === '1',
-baseJan,
-basePrice,
-finalPrice
-};
-}
 if (code.length === 24) {
-if (code.startsWith('27') && isValidJanCheckDigit(code.slice(2, 15))) {
+if (code.startsWith('27') && code[15] === '2' && isValidJanCheckDigit(code.slice(2, 15))) {
 const baseJan = code.slice(2, 15);
 const rate = Number(code.slice(16, 18));
+if (!rate || rate >= 100) return null;
 const exp = code.slice(18, 24);
+const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
 return {
 isDiscountLabel: true,
 discountKind: '割引',
 estimated: false,
 baseJan,
-basePrice: null,
+basePrice,
 discountRate: rate,
-finalPrice: null,
+finalPrice: basePrice ? Math.round(basePrice * (100 - rate) / 100) : null,
 expiry: exp === '991231' ? null : exp
 };
 }
-if (code.startsWith('0000') && isValidJanCheckDigit(code.slice(4, 17)) && isValidGs1CheckDigit(code)) {
+if (code.startsWith('0000') && code[17] === '2' && isValidJanCheckDigit(code.slice(4, 17)) && isValidGs1CheckDigit(code)) {
 const baseJan = code.slice(4, 17);
 const rate = Number(code.slice(18, 23));
-return { isDiscountLabel: true, discountKind: '割引', estimated: false, baseJan, basePrice: null, discountRate: rate, finalPrice: null };
+if (!rate || rate >= 100) return null;
+const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+return {
+isDiscountLabel: true,
+discountKind: '割引',
+estimated: false,
+baseJan,
+basePrice,
+discountRate: rate,
+finalPrice: basePrice ? Math.round(basePrice * (100 - rate) / 100) : null
+};
 }
 const baseJan = code.slice(11);
 if (!isValidJanCheckDigit(baseJan) || !classifyJanCode(baseJan).kind.includes('インストア')) return null;
@@ -694,22 +763,24 @@ discountTypeCode
 };
 }
 if (code.length === 20) {
-if (code.startsWith('09') && isValidJanCheckDigit(code.slice(2, 15))) {
+if (code.startsWith('09') && isValidJanCheckDigit(code.slice(2, 15)) && isValidGs1CheckDigit(code)) {
 const baseJan = code.slice(2, 15);
 const kind = code[15];
 const val = Number(code.slice(16, 19));
 if (!val) return null;
 const isPercent = kind === '0';
 const isNewPrice = kind === '3';
+if (isPercent && val >= 100) return null;
+const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
 return {
 isDiscountLabel: true,
 discountKind: isPercent ? '割引' : '売価変更',
 estimated: !isPercent && !isNewPrice,
 baseJan,
-basePrice: null,
+basePrice,
 discountRate: isPercent ? val : null,
 newPrice: isNewPrice ? val : null,
-finalPrice: isNewPrice ? val : null
+finalPrice: isNewPrice ? val : (isPercent && basePrice ? Math.round(basePrice * (100 - val) / 100) : null)
 };
 }
 if (code.startsWith('15') && isValidGs1CheckDigit(code)) {
@@ -718,7 +789,7 @@ if (!price) return null;
 return { isDiscountLabel: true, discountKind: '売価変更（税込）', estimated: false, baseJan: null, basePrice: null, newPrice: price, finalPrice: price };
 }
 const head = code.slice(0, 13);
-if (!isValidJanCheckDigit(head)) return null;
+if (!isValidJanCheckDigit(head) || !isValidGs1CheckDigit(code)) return null;
 const headKind = classifyJanCode(head).kind;
 const kindDigit = code[13];
 const value = Number(code.slice(14, 19));
@@ -2344,10 +2415,24 @@ if (cache && cache[jan]) {
     return cached;
   }
 }
-if (jan.length === 18) return lookupJan(jan.slice(0, 13), options);
-if (jan.length === 20 && classifyJanCode(jan.slice(0, 13)).kind.startsWith('通常のJAN')) return lookupJan(jan.slice(0, 13), options);
-if ((jan.length === 22 || jan.length === 24) && jan.startsWith('92') && classifyJanCode(jan.slice(-14, -1)).kind.startsWith('通常のJAN')) return lookupJan(jan.slice(-14, -1), options);
-if (isJanPlusDiscount22(jan) && classifyJanCode(jan.slice(0, 13)).kind.startsWith('通常のJAN')) return lookupJan(jan.slice(0, 13), options);
+if (jan.length === 18 || jan.length === 20 || jan.length === 22 || jan.length === 24 || jan.length === 26) {
+const decoded = decodeInstoreCode(jan);
+const candidateBase = decoded?.baseJan
+  ?? (jan.length === 18 && decodeMagazineCode(jan) ? jan.slice(0, 13) : null);
+if (candidateBase && isValidJanCheckDigit(candidateBase)) {
+  const baseKind = classifyJanCode(candidateBase).kind;
+  if (
+    baseKind.startsWith('通常のJAN') ||
+    baseKind.startsWith('EAN') ||
+    baseKind === '雑誌コード' ||
+    baseKind === 'ISBN（書籍）' ||
+    baseKind === 'ISDN（国際標準同人誌番号）'
+  ) {
+    return lookupJan(candidateBase, options);
+  }
+}
+return null;
+}
 
 let result = null;
 if (jan.length === 13 && jan.startsWith('278')) {

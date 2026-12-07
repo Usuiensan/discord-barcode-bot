@@ -19,15 +19,10 @@ import {
   decodeBookCode,
   decodeInstoreCode,
   decodeMagazineCode,
-  expectedCheckDigit,
   fetchMakerOwner,
   formatJanReply,
-  gs1CheckDigit,
   gs1Country,
-  isDiscountCode8,
-  isJanPlusDiscount22,
-  isValidGs1CheckDigit,
-  isValidJanCheckDigit,
+  inspectCheckDigit,
   loadJanCache,
   lookupJan,
   makerCodeOf,
@@ -128,24 +123,7 @@ function formatDiscountSummary(discount, baseMarketPrice = null) {
 
 function buildBarcodeInfoFields(jan, makerInfo = null) {
   const cls = classifyJanCode(jan);
-  const is92 = (jan.length === 22 || jan.length === 24) && jan.startsWith('92');
-  const wholeCheck = is92 || jan.length === 26 || isJanPlusDiscount22(jan) || (jan.length === 24 && jan.startsWith('0000'));
-  const checkTarget = jan.length === 24 && !is92 && !jan.startsWith('0000') && !jan.startsWith('27')
-    ? jan.slice(11)
-    : jan.length === 20 && !jan.startsWith('09') && !jan.startsWith('15')
-      ? jan.slice(0, 13)
-      : jan.length === 18
-        ? jan.slice(0, 13)
-        : jan;
-  const ok = is92 ? isValidGs1CheckDigit(jan) && isValidJanCheckDigit(jan.slice(-14, -1))
-    : jan.length === 26 ? isValidGs1CheckDigit(jan) && isValidJanCheckDigit(jan.slice(0, 13))
-    : isJanPlusDiscount22(jan) || isDiscountCode8(jan) ? true
-    : (jan.length === 24 && jan.startsWith('27')) ? isValidJanCheckDigit(jan.slice(2, 15))
-    : (jan.length === 24 && jan.startsWith('0000')) ? isValidGs1CheckDigit(jan) && isValidJanCheckDigit(jan.slice(4, 17))
-    : (jan.length === 20 && jan.startsWith('09')) ? isValidGs1CheckDigit(jan) && isValidJanCheckDigit(jan.slice(2, 15))
-    : (jan.length === 20 && jan.startsWith('15')) ? isValidGs1CheckDigit(jan)
-    : isValidJanCheckDigit(checkTarget);
-  const expected = wholeCheck ? gs1CheckDigit(jan.slice(0, -1)) : expectedCheckDigit(checkTarget);
+  const { ok, expected } = inspectCheckDigit(jan);
 
   const fields = [
     { name: jan.length > 14 ? 'コード' : 'JAN', value: jan, inline: jan.length <= 14 },

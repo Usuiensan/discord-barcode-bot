@@ -49,6 +49,8 @@ test('print queue message formats product info with !barcode jan13 command', () 
   const result = buildResult('4987035348702', parseYahooHits(sampleJson, '4987035348702'), 'Yahoo!ショッピング');
   const content = buildPrintQueueMessage(result);
   assert.match(content, /大塚製薬/);
+  assert.match(content, /約3,126円/);
+  assert.doesNotMatch(content, /価格情報なし/);
   assert.match(content, /!barcode jan13 4987035348702/);
   assert.equal(inferPrinterBarcodeType('4987035348702'), 'jan13');
 });
