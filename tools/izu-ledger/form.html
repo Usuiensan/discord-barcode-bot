@@ -118,7 +118,7 @@ $('scanBtn').onclick=async()=>{
     const video=$('cam');video.srcObject=stream;video.hidden=false;await video.play();
     scanning=true;$('scanBtn').textContent='カメラ停止';$('scanMsg').textContent='';
     if('BarcodeDetector' in window){
-      const det=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e']});
+      const det=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e','code_128','itf']});
       (async()=>{while(scanning){try{const codes=await det.detect(video);
         for(const c of codes)await addCode(c.rawValue);}catch{}
         await new Promise(r=>setTimeout(r,250));}})();
@@ -149,7 +149,7 @@ $('barcodePhoto').onchange=async()=>{
   try{
     let code=null;
     if('BarcodeDetector' in window){
-      const det=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e']});
+      const det=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e','code_128','itf']});
       const bmp=await createImageBitmap(file);
       const codes=await det.detect(bmp);
       if(codes.length)code=codes[0].rawValue;

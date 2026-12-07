@@ -22,7 +22,24 @@ Androidスマホのテザリングにプリンター（UB-R04）を接続し、�
 `IZU_LEDGER_URL=https://izu.usuiensan.dev IZU_LEDGER_POLLER_TOKEN=... PRINTER_HOST=<プリンターIP> PRINTER_MODE=epos node poller.mjs`
 を常駐させる。帰宅後はUB-R04のSSIDを自宅用に戻す。
 
-## スプシ連携
-伊豆スプシの「JAN照会」シートで、A列にJAN番号（文字列書式）を入れると
-B列の `=IMPORTDATA("https://izu.usuiensan.dev/sheet/<token>/jan.csv?code="&A2)`
-が商品名・単価を引く。個数（D列）を入れると小計・合計も出る。
+## スプシ連携（IMPORTDATA）
+
+### 1. 簡易2列形式（既存シート互換：`商品名, 金額`）
+A列にコード（文字列書式）を入れ、B列に以下を指定します。通常JANだけでなく、**NON-PLU / インストア / 各種値引き Code 128 / 2段EAN-13（スペースまたはカンマ区切り） / 書籍2段目 / 雑誌 / 医薬品GTIN-14** もそのまま出力されます。
+```text
+=IMPORTDATA("https://izu.usuiensan.dev/sheet/<token>/jan.csv?code="&ENCODEURL(A2))
+```
+
+### 2. フル15列形式（Discord Bot と同等の全情報）
+`barcode.csv`（または `jan.csv?full=1`）を使うと、Discord の照会結果と同等の 15 列を 1 行で展開できます。
+
+- **1行目（ヘッダー行の自動取得）**:
+  ```text
+  =IMPORTDATA("https://izu.usuiensan.dev/sheet/<token>/barcode.csv?header=1")
+  ```
+- **2行目以降（データ行）**:
+  ```text
+  =IMPORTDATA("https://izu.usuiensan.dev/sheet/<token>/barcode.csv?code="&ENCODEURL(A2))
+  ```
+- **出力列（15列）**:
+  `商品名` / `金額` / `コード` / `コード種別` / `チェックデジット` / `ブランド` / `価格詳細` / `値引き` / `元JAN` / `元価格` / `期限・補足` / `発行国` / `メーカーコード` / `出典` / `URL`

@@ -8,6 +8,7 @@ parseAskulProductHtml,
 parseAskulSearchHtml,
 parseBraveResults,
 parseCanDoHtml,
+parseOgProductHtml,
 parseShopifyProductJson,
 parseWattsSearchHtml
 } from '../src/janLookup.js';
@@ -93,7 +94,20 @@ throw new Error('HTTP 404 for test');
 assert.equal(result.source, 'キャンドゥ');
 assert.equal(result.price.median, 110);
 assert.equal(cache[jan].price.median, 110);
-assert.equal(cache[jan].lookupVersion, 5);
+assert.equal(cache[jan].lookupVersion, 6);
+});
+
+test('parseOgProductHtml rejects generic storefront/SPA shell titles like Rakuten Netsuper', () => {
+  const seiyuShell = `<html><head>
+    <title>楽天全国スーパー｜身近なスーパーがネットスーパーで便利に・おトクに｜楽天全国スーパー</title>
+    <meta property="og:title" content="楽天全国スーパー｜身近なスーパーがネットスーパーで便利に・おトクに｜楽天全国スーパー">
+    <meta property="og:url" content="https://netsuper.rakuten.co.jp/seiyu/item/4959512504970/">
+    <meta property="og:image" content="https://netsuper.rakuten.co.jp/img/ogp.png">
+  </head><body></body></html>`;
+  assert.deepEqual(
+    parseOgProductHtml(seiyuShell, '4959512504970', 'https://netsuper.rakuten.co.jp/seiyu/item/4959512504970/'),
+    []
+  );
 });
 
 test('askul set sales unit does not adopt the set total', () => {

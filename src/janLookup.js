@@ -1419,6 +1419,8 @@ export async function fetchSundrugJan(jan, fetchTextFn = null) {
     throw error;
   }
 }
+const GENERIC_SITE_TITLE_PATTERN = /^(?:楽天全国スーパー|楽天西友ネットスーパー|西友ネットスーパー|おうちでイオン|イオンネットスーパー|カインズホーム?|ツルハドラッグ|サンドラッグ|アスクル|ダイソーネットストア|キャンドゥ|ワッツオンライン|エラー|ページが見つかりません|お探しのページ|ご指定のページ|Not Found|404|ログイン|メンテナンス)(?:[\s　|｜\-–—]|$)/i;
+
 export function parseOgProductHtml(html, jan, url) {
   const text = String(html ?? '');
   if (!text.includes(jan)) return [];
@@ -1432,13 +1434,19 @@ export function parseOgProductHtml(html, jan, url) {
   name = name.replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
     .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)));
   name = name.replace(/^【カインズ】/, '').split(/\s*[-–—|｜]\s*(?:メーカー別|通販|ホームセンター|西友|楽天)/)[0].replace(/\s+/g, ' ').trim();
-  if (!name) return [];
+  if (!name || GENERIC_SITE_TITLE_PATTERN.test(name) || /身近なスーパーがネットスーパーで便利に/.test(name)) return [];
   const priceRaw = text.match(/"final_price"\s*:\s*"?([0-9,.]+)/)?.[1] ||
     text.match(/"price"\s*:\s*"?([0-9,]+)/)?.[1] ||
     text.match(/itemprop="price"[^>]*content="([0-9,]+)"/)?.[1] || '';
   const price = priceRaw ? Math.round(Number(priceRaw.replace(/,/g, ''))) || null : null;
+  const imageUrl = metaContent(html, 'og:image');
+  // SPA/soft-404 shells echo the JAN in og:url/canonical while serving a generic
+  // site OGP banner and no product price or Product schema.
+  if (!price && /\/img\/ogp\.(?:png|jpe?g)$/i.test(imageUrl) && !/"@type"\s*:\s*"Product"|itemprop="name"/i.test(text)) {
+    return [];
+  }
   const taxInfo = price ? extractPageTaxInfo(html, price) : { taxRate: null, priceExclTax: null };
-  return [{ name, price, priceExclTax: taxInfo.priceExclTax, taxRate: taxInfo.taxRate, brand: '', productBrand: '', imageUrl: metaContent(html, 'og:image'), url }];
+  return [{ name, price, priceExclTax: taxInfo.priceExclTax, taxRate: taxInfo.taxRate, brand: '', productBrand: '', imageUrl, url }];
 }
 export async function fetchTsuruhaJan(jan, fetchTextFn = null) {
   if (jan.length !== 13) return [];
@@ -1525,6 +1533,7 @@ for (const prefix of storePrefixes) {
 if (name.startsWith(prefix)) name = name.slice(prefix.length).trim();
 }
 if (!name || name.length < 3) continue;
+if (GENERIC_SITE_TITLE_PATTERN.test(name) || /身近なスーパーがネットスーパーで便利に/.test(name)) continue;
 // Japanese JAN (45/49): a title in another language with diacritics
 // (e.g. a Hungarian shop's machine-translated listing) is not a usable
 // product name. ASCII-only English names stay allowed.
@@ -1847,6 +1856,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
 
   const nameChoice =
     pickFromEntries(officialEntries) ??
+    pickFromEntries(retailEntries, (hit) => !isCaseSaleName(hit.name) && Number.isFinite(hit.price) && hit.price > 0) ??
     pickFromEntries(retailEntries, (hit) => !isCaseSaleName(hit.name)) ??
     pickFromEntries(retailEntries) ??
     pickFromEntries(catalogEntries, (hit) => hasJapaneseChars(hit.name)) ??
@@ -1967,7 +1977,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 5,
+    lookupVersion: 6,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -1997,7 +2007,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 5,
+lookupVersion: 6,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -2405,7 +2415,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 5 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 6 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {

@@ -7,7 +7,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { lookupJan, classifyJanCode, decodeInstoreCode, parseJanCode, priceText } from '../../src/janLookup.js';
+import {
+  SHEET_FULL_HEADERS,
+  formatSheetCompactRow,
+  formatSheetFullRow,
+  formatSheetHeaderRow,
+  resolveBarcodeSummary,
+  sanitizeCsvCell,
+  formatCsvNumber
+} from '../../src/barcodeSummary.js';
+import { ensureDrugPriceIndex } from '../../src/drugPrice.js';
+import { loadJanCache, saveJanCache } from '../../src/janLookup.js';
 import { SlipEscPosBuilder } from './slipEscpos.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -40,6 +50,33 @@ function readBotEnv() {
   return out;
 }
 const botEnv = readBotEnv();
+function envVal(key, fallback = '') {
+  return process.env[key] ?? botEnv[key] ?? fallback;
+}
+const REPO_ROOT = path.resolve(HERE, '../..');
+function resolveBotPath(rawPath, fallbackRel) {
+  const value = String(rawPath || fallbackRel).trim();
+  return path.isAbsolute(value) ? value : path.resolve(REPO_ROOT, value);
+}
+const JAN_CACHE_PATH = resolveBotPath(envVal('JAN_CACHE_PATH'), 'data/jan-cache.json');
+const DRUG_PRICE_INDEX_PATH = resolveBotPath(envVal('DRUG_PRICE_INDEX_PATH'), 'data/drug-price-index.json');
+let janCache = null;
+let drugPriceIndexPromise = null;
+let janSaveChain = Promise.resolve();
+async function ensureJanCache() {
+  if (!janCache) janCache = await loadJanCache(JAN_CACHE_PATH);
+  return janCache;
+}
+function saveJanCacheQueued(cache) {
+  janSaveChain = janSaveChain.then(() => saveJanCache(JAN_CACHE_PATH, cache)).catch(() => {});
+  return janSaveChain;
+}
+function ensureDrugPriceIndexCached() {
+  if (!drugPriceIndexPromise) {
+    drugPriceIndexPromise = ensureDrugPriceIndex(DRUG_PRICE_INDEX_PATH).catch(() => null);
+  }
+  return drugPriceIndexPromise;
+}
 
 // ---- ledger storage (single JSON, atomic replace, serialized writes) ----
 const LEDGER_PATH = path.join(DATA_DIR, 'ledger.json');
@@ -113,12 +150,9 @@ export function matchSecretPath(pathname, secret) {
 }
 export function sheetCsvRow(name, price) {
   // One CSV row for Sheets IMPORTDATA; guard against formula injection.
-  let n = String(name ?? '');
-  if (/^[=+\-@\t\r]/.test(n)) n = "'" + n;
-  const cell = `"${n.replaceAll('"', '""')}"`;
-  const p = price != null && Number.isFinite(price) ? String(Math.round(price)) : '';
-  return `${cell},${p}\n`;
+  return `${sanitizeCsvCell(name)},${formatCsvNumber(price)}\n`;
 }
+export { SHEET_FULL_HEADERS, formatSheetCompactRow, formatSheetFullRow, formatSheetHeaderRow };
 // Burst-tolerant global rate limit for the sheet endpoint (upstream APIs).
 const sheetHits = [];
 function sheetRateOk(now = Date.now()) {
@@ -216,33 +250,34 @@ function readBody(req, limit = 8 * 1024 * 1024) {
   });
 }
 
-async function janLookupResponse(code) {
-  const parsed = parseJanCode(code);
-  if (!parsed) return { error: 'コードの形式が分かりません' };
-  const jan = parsed.jan;
-  const kind = classifyJanCode(jan).kind;
-  const instore = decodeInstoreCode(jan);
-  if (instore?.price) {
-    // NON-PLU embedded prices are tax-excluded at most chains; offer the
-    // tax-included conversion as the editable default.
-    return { jan, kind, name: 'インストアコード（NON-PLU）', embeddedPrice: instore.price,
-      amount: Math.round(instore.price * 1.08), priceNote: `埋め込み価格${instore.price}円（税抜き前提で税込換算）` };
-  }
-  if (instore?.isDiscountLabel && instore.finalPrice) {
-    const priceNote = instore.discountRate
-      ? (instore.basePrice ? `元価格${instore.basePrice}円の${instore.discountRate}%引き` : `${instore.discountRate}%引き`)
-      : instore.discountAmount
-        ? (instore.basePrice ? `元価格${instore.basePrice}円の${instore.discountAmount}円引き` : `${instore.discountAmount}円引き`)
-        : `${instore.discountKind ?? '売価変更'} ${instore.finalPrice}円`;
-    return { jan, kind, name: '値引きラベル', amount: instore.finalPrice, priceNote };
-  }
-  const result = await lookupJan(jan, {
-    yahooAppId: botEnv.YAHOO_APP_ID || '', rakutenAppId: botEnv.RAKUTEN_APP_ID || '',
-    braveToken: botEnv.BRAVE_SEARCH_API_KEY || '', retailEnabled: true,
-  }).catch(() => null);
-  if (!result) return { jan, kind, name: '', amount: null, priceNote: '商品が見つかりませんでした' };
-  return { jan, kind, name: result.shortName || result.name || '', brand: result.maker || '',
-    amount: result.price?.median ?? null, priceNote: priceText(result), source: result.source };
+export async function janLookupResponse(code, overrides = {}) {
+  const useSharedCache = overrides.cache === undefined;
+  const cache = useSharedCache ? await ensureJanCache() : overrides.cache;
+  const drugPriceIndex = overrides.drugPriceIndex !== undefined
+    ? overrides.drugPriceIndex
+    : await ensureDrugPriceIndexCached();
+  const upcEnabled = String(envVal('UPCITEMDB_ENABLED', '1')).trim() !== '0';
+  return resolveBarcodeSummary(code, {
+    lookupOptions: {
+      yahooAppId: envVal('YAHOO_APP_ID'),
+      rakutenAppId: envVal('RAKUTEN_APP_ID'),
+      braveToken: envVal('BRAVE_SEARCH_API_KEY'),
+      geminiApiKey: envVal('GEMINI_API_KEY'),
+      geminiModel: envVal('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
+      upcItemDbEnabled: upcEnabled,
+      aeonEnabled: true,
+      retailEnabled: true,
+      pmdaEnabled: true,
+      drugPriceIndex,
+      cache,
+      ...(overrides.lookupOptions ?? {})
+    },
+    braveToken: envVal('BRAVE_SEARCH_API_KEY'),
+    cache,
+    lookupJanFn: overrides.lookupJanFn,
+    fetchMakerOwnerFn: overrides.fetchMakerOwnerFn,
+    onCacheUpdate: useSharedCache ? saveJanCacheQueued : overrides.onCacheUpdate
+  });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -251,8 +286,12 @@ const server = http.createServer(async (req, res) => {
     let p = url.pathname;
     if (req.method === 'GET' && p === '/health') return sendJson(res, 200, { ok: true });
 
-    // Spreadsheet JAN lookup: /sheet/<SHEET_TOKEN>/jan.csv?code=...
-    const sheetMatch = p.match(/^\/sheet\/([^/]+)\/jan\.csv$/);
+    // Spreadsheet lookup for Google Sheets IMPORTDATA:
+    // - /sheet/<SHEET_TOKEN>/jan.csv?code=...           -> compact 2-column CSV (name, amount)
+    // - /sheet/<SHEET_TOKEN>/jan.csv?code=...&full=1    -> full 15-column Discord-equivalent CSV
+    // - /sheet/<SHEET_TOKEN>/barcode.csv?code=...       -> full 15-column Discord-equivalent CSV
+    //   (add ?header=1 to include or fetch the header row)
+    const sheetMatch = p.match(/^\/sheet\/([^/]+)\/(jan|barcode)\.csv$/);
     if (sheetMatch) {
       let given = '';
       try { given = decodeURIComponent(sheetMatch[1]); } catch { /* 404 below */ }
@@ -260,15 +299,22 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 404, { error: 'not found' });
       }
       if (!sheetRateOk()) return sendJson(res, 429, { error: 'too many requests' });
-      const code = (url.searchParams.get('code') || '').replace(/\D/g, '');
-      let row = sheetCsvRow('', null);
-      if (code) {
-        const d = await janLookupResponse(code);
-        row = sheetCsvRow(d.name || '', d.amount ?? null);
+      const isFull = sheetMatch[2] === 'barcode' || url.searchParams.get('full') === '1';
+      const wantHeader = url.searchParams.get('header') === '1';
+      const rawCode = (url.searchParams.get('code') || '').trim();
+      let csv = '';
+      if (wantHeader) {
+        csv += isFull ? formatSheetHeaderRow() : `${sanitizeCsvCell('商品名')},${sanitizeCsvCell('金額')}\n`;
+      }
+      if (rawCode) {
+        const d = await janLookupResponse(rawCode);
+        csv += isFull ? formatSheetFullRow(d) : formatSheetCompactRow(d);
+      } else if (!wantHeader) {
+        csv = isFull ? formatSheetFullRow(null) : formatSheetCompactRow(null);
       }
       res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8',
         'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
-      res.end(row);
+      res.end(csv);
       return;
     }
 

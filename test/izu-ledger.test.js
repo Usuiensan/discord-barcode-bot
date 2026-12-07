@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { summarize, buildSlipBytes, matchSecretPath, sheetCsvRow, sanitizeReceiptAi } from '../tools/izu-ledger/server.mjs';
+import {
+  SHEET_FULL_HEADERS,
+  buildSlipBytes,
+  formatSheetCompactRow,
+  formatSheetFullRow,
+  formatSheetHeaderRow,
+  janLookupResponse,
+  matchSecretPath,
+  sanitizeReceiptAi,
+  sheetCsvRow,
+  summarize
+} from '../tools/izu-ledger/server.mjs';
 
 test('form is image-reading only, with photo decode fallback for iOS Chrome', () => {
   const html = readFileSync(new URL('../tools/izu-ledger/form.html', import.meta.url), 'utf8');
@@ -99,4 +110,106 @@ test('form tries AI recognition first and keeps Tesseract fallback', () => {
   assert.ok(html.includes('AI明細を追加'));
   assert.ok(html.includes('Tesseract.recognize'));
   assert.ok(html.indexOf('receiptAi(canvas)') < html.indexOf('Tesseract.recognize'));
+});
+
+test('spreadsheet IMPORTDATA resolves NON-PLU, instore, discounts, 2-row EAN-13, book/magazine, and special codes', async () => {
+  const noNet = {
+    cache: {},
+    drugPriceIndex: null,
+    lookupJanFn: async () => null,
+    fetchMakerOwnerFn: async () => ''
+  };
+
+  // NON-PLU Type A (valid 4-digit price CD)
+  const nonPluA = await janLookupResponse('0283125701780', noNet);
+  assert.equal(nonPluA.ok, true);
+  assert.equal(nonPluA.amount, 178);
+  assert.equal(nonPluA.embeddedPrice, 178);
+  assert.equal(nonPluA.priceCdValid, true);
+  assert.match(nonPluA.priceNote, /プライスCD一致/);
+  assert.match(formatSheetCompactRow(nonPluA), /,178\n$/);
+
+  // NON-PLU Type C (no price CD) and JAN-8 NON-PLU
+  const nonPluC = await janLookupResponse('0400657302708', noNet);
+  assert.equal(nonPluC.amount, 270);
+  assert.equal(nonPluC.priceCdValid, false);
+  const jan8NonPlu = await janLookupResponse('27101056', noNet);
+  assert.equal(jan8NonPlu.amount, 105);
+
+  // 24-digit Aeon 92-form over NON-PLU
+  const aeon92 = await janLookupResponse('922800002027069021029863', noNet);
+  assert.equal(aeon92.baseJan, '2706902102986');
+  assert.equal(aeon92.basePrice, 298);
+  assert.equal(aeon92.amount, 238);
+  assert.match(aeon92.discountText, /20%引き/);
+  assert.equal(aeon92.checkDigitText, '✓ 一致');
+
+  // 2-row EAN-13 discount passed in one cell (space-separated)
+  const twoRow = await janLookupResponse('2802441140028 2998100002780', noNet);
+  assert.equal(twoRow.baseJan, '0244114002981');
+  assert.equal(twoRow.amount, 278);
+  assert.match(twoRow.kind, /2段値引き/);
+
+  // Book 2nd code, magazine add-on, S-company, Famima Eco, Seiyu CVP, Korean time barcode
+  const book = await janLookupResponse('1920282012807', noNet);
+  assert.equal(book.amount, 1280);
+  assert.match(book.detailNote, /C0282/);
+
+  const mag = await janLookupResponse('491029931055000600', noNet);
+  assert.equal(mag.amount, 600);
+  assert.match(mag.detailNote, /29931/);
+
+  const sComp = await janLookupResponse('2041234151418', noNet);
+  assert.match(sComp.detailNote, /米飯/);
+
+  const eco = await janLookupResponse('0512408400301', noNet);
+  assert.equal(eco.amount, -30);
+  assert.match(eco.discountText, /30円引き/);
+
+  const cvp = await janLookupResponse('0499007367290', noNet);
+  assert.match(cvp.name, /西友\/サニー CVP/);
+
+  const kr = await janLookupResponse('880106891940022008', noNet);
+  assert.equal(kr.baseJan, '8801068919400');
+  assert.match(kr.detailNote, /消費期限:08日 20時/);
+
+  // Check digit mismatch reports expected trailing digit and suppresses price
+  const badCd = await janLookupResponse('4902777238334', noNet);
+  assert.equal(badCd.checkDigitOk, false);
+  assert.equal(badCd.amount, null);
+  assert.match(badCd.checkDigitText, /末尾は 3 が正しい/);
+});
+
+test('full 15-column barcode CSV exposes Discord-equivalent product, discount, maker, and source fields', async () => {
+  const summary = await janLookupResponse('49024107354961000201', {
+    cache: {},
+    drugPriceIndex: null,
+    lookupJanFn: async (code) => ({
+      jan: '4902410735496',
+      name: 'テスト菓子 100g',
+      shortName: 'テスト菓子',
+      maker: 'テスト製菓',
+      price: { median: 200, min: 190, max: 210, count: 2, singleOnly: true, rounded: true, taxRate: 8, priceExclTax: 185, source: '実店舗' },
+      source: 'イオンネットスーパー',
+      url: 'https://example.jp/item/4902410735496'
+    }),
+    fetchMakerOwnerFn: async () => ''
+  });
+
+  assert.equal(summary.name, 'テスト菓子（20%引き（割引後 約160円））');
+  assert.equal(summary.amount, 160);
+  assert.equal(summary.baseJan, '4902410735496');
+  assert.equal(summary.basePrice, 200);
+  assert.equal(summary.brand, 'テスト製菓');
+  assert.equal(summary.makerCodeText, '4902410（テスト製菓）');
+
+  const headerCols = formatSheetHeaderRow().trim().split(',');
+  assert.equal(headerCols.length, SHEET_FULL_HEADERS.length);
+  assert.equal(SHEET_FULL_HEADERS.length, 15);
+
+  const row = formatSheetFullRow(summary);
+  assert.ok(row.endsWith('\n'));
+  assert.ok(row.includes('"テスト製菓"'));
+  assert.ok(row.includes('"4902410（テスト製菓）"'));
+  assert.ok(row.includes('"https://example.jp/item/4902410735496"'));
 });

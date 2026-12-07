@@ -10,6 +10,7 @@ import {
   MessageFlags,
   Partials
 } from 'discord.js';
+import { formatDiscountSummary } from './barcodeSummary.js';
 import { config } from './config.js';
 import { withSilentFlags } from './discordMessageOptions.js';
 import { ensureDrugPriceIndex } from './drugPrice.js';
@@ -100,25 +101,6 @@ function buildPrintButton(code) {
     .setLabel('バーコード印刷')
     .setEmoji('🏷️')
     .setStyle(ButtonStyle.Primary);
-}
-
-function formatDiscountSummary(discount, baseMarketPrice = null) {
-  if (!discount?.isDiscountLabel) return '';
-  if (discount.discountRate) {
-    const ref = discount.basePrice ?? baseMarketPrice;
-    const after = discount.finalPrice ?? (ref ? Math.round(ref * (100 - discount.discountRate) / 100) : null);
-    return `${discount.discountRate}%引き${after ? `（割引後 約${after.toLocaleString('ja-JP')}円）` : ''}`;
-  }
-  if (discount.discountAmount) {
-    const ref = discount.basePrice ?? baseMarketPrice;
-    const after = discount.finalPrice ?? (ref ? Math.max(ref - discount.discountAmount, 0) : null);
-    return `${discount.discountAmount.toLocaleString('ja-JP')}円引き${after ? `（値引後 約${after.toLocaleString('ja-JP')}円）` : ''}`;
-  }
-  const newPrice = discount.newPrice ?? discount.finalPrice;
-  if (newPrice) {
-    return `${discount.discountKind ?? '売価変更'} 約${newPrice.toLocaleString('ja-JP')}円`;
-  }
-  return `種別コード ${discount.discountTypeCode ?? '不明'}`;
 }
 
 function buildBarcodeInfoFields(jan, makerInfo = null) {
