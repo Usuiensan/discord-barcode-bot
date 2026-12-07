@@ -306,6 +306,55 @@ test('S-company code looks up sej.co.jp by 6-digit dept+item code when retailEna
   assert.equal(miss, null);
 });
 
+test('FamilyMart FF 20-prefix code looks up family.co.jp by 7-digit item code when retailEnabled', async () => {
+  const { lookupJan, decodeFamimaFfCode, parseFamimaFfHtml, gs1CheckDigit } = await import('../src/janLookup.js');
+  const fmHtml = `<html><head>
+    <meta property="og:title" content="青磯海苔　牛しぐれごぼう">
+    <meta property="og:image" content="https://www.family.co.jp/content/dam/family/goods/0410328.jpg">
+  </head><body>
+    <h1>青磯海苔　牛しぐれごぼう</h1>
+    <div class="ly-kakaku-list">ファミリーマート通常価格 221円 （税込 238円 ）</div>
+  </body></html>`;
+
+  const hits = parseFamimaFfHtml(fmHtml, '0410328', 'https://www.family.co.jp/goods/omusubi/0410328.html');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].name, '青磯海苔 牛しぐれごぼう');
+  assert.equal(hits[0].price, 238);
+  assert.equal(hits[0].priceExclTax, 221);
+  assert.equal(hits[0].taxRate, 8);
+  assert.equal(hits[0].brand, 'ファミリーマート');
+
+  // Construct valid FamilyMart FF JAN-13: 20 + 0410328 + 202 + CD
+  const body = '200410328202';
+  const jan = body + String(gs1CheckDigit(body));
+  assert.deepEqual(decodeFamimaFfCode(jan), { itemCode: '0410328', categories: ['omusubi'] });
+
+  const result = await lookupJan(jan, {
+    retailEnabled: true,
+    yahooAppId: 'unused',
+    fetchTextFn: async (url) => {
+      assert.equal(url, 'https://www.family.co.jp/goods/omusubi/0410328.html');
+      return fmHtml;
+    },
+    fetchJsonFn: async () => { throw new Error('shopping APIs must not be called for FamilyMart FF code'); }
+  });
+  assert.equal(result.name, '青磯海苔 牛しぐれごぼう');
+  assert.equal(result.maker, 'ファミリーマート');
+  assert.equal(result.price.median, 238);
+  assert.equal(result.price.priceExclTax, 221);
+  assert.equal(result.price.taxRate, 8);
+  assert.equal(result.source, 'ファミリーマート公式（7桁ID照合）');
+
+  // 404 returns null without touching shopping APIs
+  const miss = await lookupJan(jan, {
+    retailEnabled: true,
+    yahooAppId: 'unused',
+    fetchTextFn: async () => { throw new Error('HTTP 404 for www.family.co.jp'); },
+    fetchJsonFn: async () => { throw new Error('shopping APIs must not be called on family.co.jp 404'); }
+  });
+  assert.equal(miss, null);
+});
+
 test('22-digit JAN+kind+value discount label decodes (real samples)', async () => {
   const { decodeInstoreCode, classifyJanCode, parseJanCode } = await import('../src/janLookup.js');
   const percent = decodeInstoreCode('4901737832147030000502');

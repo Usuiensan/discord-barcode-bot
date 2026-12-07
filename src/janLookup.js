@@ -1126,6 +1126,7 @@ const waitRetailSlots = {
   seiyu: createThrottle(1000),
   izumi: createThrottle(1000),
   sevenEleven: createThrottle(1000),
+  famima: createThrottle(1000),
   bravePage: createThrottle(1000)
 };
 
@@ -1569,6 +1570,96 @@ export async function fetchSevenElevenJan(jan, fetchTextFn = null) {
     if (/HTTP 404/.test(String(error?.message ?? error))) return [];
     throw error;
   }
+}
+
+// FamilyMart Japan (family.co.jp): FF/daily in-store barcodes use
+// 20 + 7-digit item code + 3-digit expiry/batch + CD, and product pages live at
+// https://www.family.co.jp/goods/<category>/<7-digit-item-code>.html.
+const FAMIMA_FF_CATEGORIES = {
+  '041': ['omusubi'],
+  '042': ['omusubi'],
+  '051': ['sushi'],
+  '061': ['obento'],
+  '073': ['obento'],
+  '081': ['noodle'],
+  '082': ['pasta', 'noodle'],
+  '084': ['noodle'],
+  '091': ['sandwich'],
+  '092': ['sandwich'],
+  '097': ['sandwich'],
+  '113': ['sidedishes'],
+  '114': ['sidedishes'],
+  '115': ['sidedishes'],
+  '116': ['sidedishes'],
+  '117': ['sidedishes'],
+  '121': ['salad'],
+  '122': ['salad'],
+  '125': ['salad'],
+  '151': ['bread'],
+  '152': ['bread'],
+  '153': ['bread'],
+  '191': ['dessert'],
+  '194': ['dessert'],
+  '195': ['dessert']
+};
+
+export function decodeFamimaFfCode(jan) {
+  const code = String(jan ?? '');
+  if (!/^20\d{11}$/.test(code) || !isValidJanCheckDigit(code)) return null;
+  if (priceCheckDigit4(code.slice(8, 12)) === Number(code[7]) && Number(code.slice(8, 12)) > 0) return null;
+  const itemCode = code.slice(2, 9);
+  const categories = FAMIMA_FF_CATEGORIES[itemCode.slice(0, 3)];
+  if (!categories) return null;
+  return { itemCode, categories };
+}
+
+export function parseFamimaFfHtml(html, itemCode, url) {
+  const text = String(html ?? '');
+  if (!text || /お探しのページは見つかりませんでした|ページが見つかりません/.test(text)) return [];
+  const rawName = decodeHtmlEntities(
+    metaContent(html, 'og:title') ||
+    text.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
+    ''
+  ).replace(/\s*[|｜]\s*商品情報.*$/, '').replace(/\s+/g, ' ').trim();
+  if (!rawName || GENERIC_SITE_TITLE_PATTERN.test(rawName)) return [];
+  const plain = htmlToText(text).normalize('NFKC');
+  const priceMatch = plain.match(/([0-9,]+)\s*円\s*[（(]\s*税込\s*([0-9,]+)\s*円\s*[）)]/);
+  let priceExclTax = null;
+  let price = null;
+  let taxRate = null;
+  if (priceMatch) {
+    priceExclTax = validRetailPrice(priceMatch[1].replace(/,/g, ''));
+    price = validRetailPrice(priceMatch[2].replace(/,/g, ''));
+    if (priceExclTax && price) taxRate = inferTaxRateFromPair(priceExclTax, price);
+  }
+  const ogImage = metaContent(html, 'og:image');
+  const imageUrl = ogImage && ogImage.includes(itemCode) ? ogImage : (ogImage || '');
+  return [{
+    name: rawName,
+    price: price ?? NaN,
+    priceExclTax,
+    taxRate,
+    brand: 'ファミリーマート',
+    productBrand: '',
+    imageUrl,
+    url
+  }];
+}
+
+export async function fetchFamimaFfJan(jan, fetchTextFn = null) {
+  const famima = decodeFamimaFfCode(jan);
+  if (!famima) return [];
+  for (const category of famima.categories) {
+    await waitRetailSlots.famima();
+    const url = `https://www.family.co.jp/goods/${category}/${famima.itemCode}.html`;
+    try {
+      const hits = parseFamimaFfHtml(await fetchTextLimited(url, fetchTextFn), famima.itemCode, url);
+      if (hits.length) return hits;
+    } catch (error) {
+      if (!/HTTP 404/.test(String(error?.message ?? error))) throw error;
+    }
+  }
+  return [];
 }
 
 export function parseBraveResults(json, jan) {
@@ -2555,6 +2646,13 @@ if (sCompany && retailEnabled) {
   const sejResult = mergeSourceResults(jan, [{ source: 'セブン-イレブン公式（6桁ID照合）', group: 'official', hits: sejHits }]);
   if (sejResult && cache) cache[jan] = sejResult;
   return sejResult;
+}
+const famimaFf = decodeFamimaFfCode(jan);
+if (famimaFf && retailEnabled) {
+  const fmHits = await fetchFamimaFfJan(jan, fetchTextFn).catch(() => []);
+  const fmResult = mergeSourceResults(jan, [{ source: 'ファミリーマート公式（7桁ID照合）', group: 'official', hits: fmHits }]);
+  if (fmResult && cache) cache[jan] = fmResult;
+  return fmResult;
 }
 if (jan.length === 20 || jan.length === 22 || jan.length === 24 || jan.length === 26 || isDiscountCode8(jan) || (jan.length === 13 && jan.startsWith('192')) || classifyJanCode(jan).kind.includes('インストア')) return null;
 

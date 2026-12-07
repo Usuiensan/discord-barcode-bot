@@ -256,6 +256,13 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
       priceNote = discountText || cls.detail || '';
     }
     if (!source) source = 'バーコード内蔵';
+  } else if (result) {
+    amount = result.price?.median ?? magazine?.price ?? null;
+    priceNote = result.price
+      ? priceText(result)
+      : magazine?.price
+        ? `本体価格 ${magazine.price.toLocaleString('ja-JP')}円（税込10%参考 ${Math.round(magazine.price * 1.1).toLocaleString('ja-JP')}円）`
+        : priceText(result);
   } else if (decoded?.price) {
     amount = decoded.price;
     const label = decoded.priceCdValid ? 'プライスCD一致' : '推定';
@@ -266,13 +273,10 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
     amount = book.price;
     priceNote = `本体価格 ${book.price.toLocaleString('ja-JP')}円（税込10%参考 ${Math.round(book.price * 1.1).toLocaleString('ja-JP')}円）`;
     source = 'バーコード内蔵';
-  } else if (magazine?.price && !result?.price) {
+  } else if (magazine?.price) {
     amount = magazine.price;
     priceNote = `本体価格 ${magazine.price.toLocaleString('ja-JP')}円（税込10%参考 ${Math.round(magazine.price * 1.1).toLocaleString('ja-JP')}円）`;
     if (!source) source = 'バーコード内蔵';
-  } else if (result) {
-    amount = result.price?.median ?? null;
-    priceNote = priceText(result);
   } else {
     priceNote = cls.kind.startsWith('通常のJAN') ? '商品が見つかりませんでした' : (cls.detail || '');
   }
@@ -345,7 +349,7 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
     } else {
       compactName = phrase;
     }
-  } else if (decoded?.price) {
+  } else if (decoded?.price && !catalogName) {
     compactName = decoded.priceCdValid ? 'インストア（NON-PLU）' : 'インストア（NON-PLU・推定）';
   }
 
