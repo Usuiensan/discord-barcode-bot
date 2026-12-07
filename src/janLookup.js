@@ -17,22 +17,47 @@ const PROMO_PHRASES = [
 ];
 
 export function normalizeJanInput(text) {
-const raw = String(text ?? '').replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+const raw = String(text ?? '')
+  .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+  .replace(/（/g, '(')
+  .replace(/）/g, ')');
 // GS1 element string from a DataBar / GS1-128 scan, e.g. prescription
 // drug PTP: (01)14987190500035, optionally followed by (17) expiry
 // and (10) lot. Only the GTIN is used for lookup.
 const aiMatch = raw.match(/\(01\)\s*(\d{14})/);
 if (aiMatch) return aiMatch[1];
+// AI (01) with the 14th check digit dropped by a reader (e.g. (01)0498731619118):
+// AI 01 always carries a 14-digit GTIN, so restore its GS1 check digit.
+const aiTruncMatch = raw.match(/\(01\)\s*(\d{13})(?!\d)/);
+if (aiTruncMatch) return aiTruncMatch[1] + gs1CheckDigit(aiTruncMatch[1]);
 // Scanner output without parentheses: AI 01 followed by GTIN-14,
 // optionally followed by more AIs (17 expiry, 10 lot, ...).
-const scannerMatch = raw.replace(/[\s\-‐ー]/g, '').match(/^01(\d{14})/);
+const compact = raw.replace(/[\s\-‐ー]/g, '');
+const scannerMatch = compact.match(/^01(\d{14})/);
 if (scannerMatch && isValidJanCheckDigit(scannerMatch[1])) return scannerMatch[1];
+const scannerTruncMatch = compact.match(/^01([0-2](?:45|49)\d{10})(?:$|17\d{6}|10.+)/);
+if (scannerTruncMatch) return scannerTruncMatch[1] + gs1CheckDigit(scannerTruncMatch[1]);
 // GTIN-14 with the AI 01 omitted but trailing AIs kept, e.g.
 // 0498749730320217270331 (expiry) or ...10LOT123.
-const bareGtinMatch = raw.replace(/[\s\-‐ー]/g, '').match(/^([0-2]\d{13})(?:17\d{6}|10.+)$/);
+const bareGtinMatch = compact.match(/^([0-2]\d{13})(?:17\d{6}|10.+)$/);
 if (bareGtinMatch && isValidJanCheckDigit(bareGtinMatch[1])) return bareGtinMatch[1];
-const digits = raw.replace(/[\s\-‐ー]/g, '');
+const bareGtinTruncMatch = compact.match(/^([0-2]4987\d{8})(?:17\d{6}|10.+)$/);
+if (bareGtinTruncMatch) return bareGtinTruncMatch[1] + gs1CheckDigit(bareGtinTruncMatch[1]);
+const digits = compact;
 if (!/^\d+$/.test(digits)) return null;
+// Truncated Japanese pharmaceutical GTIN-14 (indicator 0/1/2 + 4987 + 8 digits)
+// with both AI (01) and the 14th check digit dropped by a reader (e.g. 0498731619118).
+// Even if the 13 digits happen to pass the EAN-13 check digit by 1-in-10 chance,
+// 4987 is Japan's pharmaceutical GS1 block, not a retail NON-PLU prefix.
+if (digits.length === 13 && /^[0-2]4987\d{8}$/.test(digits)) {
+const looksLikeNonPluA = (digits[0] === '0' || digits[0] === '2')
+  && isValidJanCheckDigit(digits)
+  && priceCheckDigit4(digits.slice(8, 12)) === Number(digits[7])
+  && Number(digits.slice(8, 12)) > 0;
+if (!looksLikeNonPluA) {
+return digits + gs1CheckDigit(digits);
+}
+}
 // Keyboard-emulator barcode readers sometimes drop the final check
 // digit. Restore it when the remaining digits validate on their own:
 // 92-form discount labels (21/23 digits, embedded JAN-13 intact),
@@ -2452,10 +2477,10 @@ if (isdnResult && cache) cache[jan] = isdnResult;
 return isdnResult;
 }
 // Some readers drop the final digit of a GTIN-14, leaving 13 digits
-// starting with 0 whose JAN-13 check digit fails. Recover the GTIN-14
-// check digit and try PMDA before treating it as an in-store code.
-if (pmdaEnabled && jan.length === 13 && jan.startsWith('0') && !isValidJanCheckDigit(jan)) {
-const candidate = jan + [...'0123456789'].find((d) => isValidJanCheckDigit(jan + d));
+// starting with 0 (or indicator 0/1/2 + 4987 pharmaceutical prefix).
+// Recover the GTIN-14 check digit and try PMDA before treating it as an in-store code.
+if (pmdaEnabled && jan.length === 13 && ((jan.startsWith('0') && !isValidJanCheckDigit(jan)) || /^[0-2]4987\d{8}$/.test(jan))) {
+const candidate = jan + gs1CheckDigit(jan);
 const pmdaHits = await fetchPmdaJan(candidate, fetchTextFn).catch(() => []);
 const pmdaResult = mergeSourceResults(jan, [{ source: 'PMDA医薬品情報', group: 'official', hits: pmdaHits }]);
 if (pmdaResult) {

@@ -183,6 +183,25 @@ test('GTIN-14 with the final digit dropped by a reader resolves through PMDA', a
   assert.equal(result.source, 'PMDA医薬品情報');
 });
 
+test('truncated drug GTIN-14 (01)0498731619118 restores to GTIN-14 even when 13-digit EAN CD accidentally passes', async () => {
+  for (const input of ['(01)0498731619118', '（０１）０４９８７３１６１９１１８', '010498731619118', '0498731619118']) {
+    const parsed = parseJanCode(input);
+    assert.deepEqual(parsed, { jan: '04987316191188', checkDigitOk: true }, `failed for ${input}`);
+    assert.equal(classifyJanCode(parsed.jan).kind, 'GTIN-14（調剤包装単位）');
+    assert.equal(decodeInstoreCode(parsed.jan), null);
+  }
+  const html = '<div class="medicine"><div class="title">クロベタゾールプロピオン酸エステル軟膏0.05%「MYK」</div><div class="text"><span>一般名／成分名 :</span> <span>クロベタゾールプロピオン酸エステル</span></div></div>';
+  const result = await lookupJan('0498731619118', {
+    pmdaEnabled: true,
+    fetchTextFn: async (url) => {
+      assert.match(url, /pmda\.go\.jp\/PmdaSearch\/rdSearch\/01\/04987316191188/);
+      return html;
+    }
+  });
+  assert.equal(result.name, 'クロベタゾールプロピオン酸エステル軟膏0.05%「MYK」');
+  assert.equal(result.source, 'PMDA医薬品情報');
+});
+
 test('scanner output 01+GTIN-14 without parentheses parses', () => {
   assert.deepEqual(parseJanCode('0104987497303202'), { jan: '04987497303202', checkDigitOk: true });
   assert.deepEqual(parseJanCode('01049874973032021727033110ABC'), { jan: '04987497303202', checkDigitOk: true });
