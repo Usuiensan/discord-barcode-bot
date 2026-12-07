@@ -335,7 +335,7 @@ return null;
 // + CD. Departments beyond the known six may exist, so the department
 // is not a constraint; round 1-3, hour, and weekday 1-7 in digit 12
 // distinguish it from a generic in-store code probabilistically.
-const S_DEPARTMENTS = { '04': '米飯', '05': '冷蔵サンドイッチ', '09': '麺類・グラタン他', '10': 'サラダ・野菜鍋・麻婆豆腐ほか', '11': 'スイーツ', '30': '常温パン' };
+const S_DEPARTMENTS = { '04': '米飯', '05': '冷蔵サンドイッチ', '09': '麺類・グラタン他', '10': 'サラダ・野菜鍋・麻婆豆腐ほか', '11': 'スイーツ', '29': 'パン・食パン', '30': '常温パン' };
 export function decodeSCompanyCode(jan) {
 const code = String(jan ?? '');
 if (!/^2\d{12}$/.test(code) || !isValidJanCheckDigit(code)) return null;
@@ -1125,6 +1125,7 @@ const waitRetailSlots = {
   aeonShop: createThrottle(1000),
   seiyu: createThrottle(1000),
   izumi: createThrottle(1000),
+  sevenEleven: createThrottle(1000),
   bravePage: createThrottle(1000)
 };
 
@@ -1512,6 +1513,62 @@ export function fetchAeonShopJan(jan, fetchTextFn = null) {
 export function fetchSeiyuJan(jan, fetchTextFn = null) {
   return fetchOgRetailJan(jan, fetchTextFn, waitRetailSlots.seiyu,
     'https://netsuper.rakuten.co.jp/seiyu/item/' + jan + '/');
+}
+
+// Seven-Eleven Japan (sej.co.jp): product pages for FF/daily items are addressed
+// by the 6-digit code (<dept2><item4>), matching digits 2-7 of S-company JAN-13.
+export function parseSevenElevenHtml(html, itemCode, url) {
+  const text = String(html ?? '');
+  if (!text || /ページが見つかりません/.test(text)) return [];
+  const rawName = decodeHtmlEntities(
+    metaContent(html, 'og:title') ||
+    text.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
+    ''
+  ).replace(/\s*[|｜]\s*セブン[‐\-]イレブン.*$/, '').replace(/\s+/g, ' ').trim();
+  if (!rawName || GENERIC_SITE_TITLE_PATTERN.test(rawName)) return [];
+  const plain = htmlToText(text).normalize('NFKC');
+  const priceMatch = plain.match(/([0-9,]+)\s*円\s*[（(]\s*税込\s*([0-9,]+(?:\.[0-9]+)?)\s*円\s*[）)]/);
+  let priceExclTax = null;
+  let price = null;
+  let taxRate = null;
+  if (priceMatch) {
+    priceExclTax = validRetailPrice(priceMatch[1].replace(/,/g, ''));
+    const inclFloat = Number(priceMatch[2].replace(/,/g, ''));
+    price = Number.isFinite(inclFloat) && inclFloat >= 10 && inclFloat <= 1000000 ? Math.floor(inclFloat) : null;
+    if (priceExclTax && Number.isFinite(inclFloat)) {
+      const ratio = inclFloat / priceExclTax;
+      if (Math.abs(ratio - 1.08) < 0.005) taxRate = 8;
+      else if (Math.abs(ratio - 1.10) < 0.005) taxRate = 10;
+      else if (price) taxRate = inferTaxRateFromPair(priceExclTax, price);
+    }
+  }
+  const imageMatch = text.match(new RegExp(`https://[^"'\\s>]+/item-image/${itemCode}/[^"'\\s>]+`, 'i'))
+    || text.match(/https:\/\/[^"'\s>]+\/item-image\/\d{6}\/[^"'\s>]+/i);
+  const imageUrl = imageMatch ? imageMatch[0] : '';
+  return [{
+    name: rawName,
+    price: price ?? NaN,
+    priceExclTax,
+    taxRate,
+    brand: 'セブン-イレブン',
+    productBrand: '',
+    imageUrl,
+    url
+  }];
+}
+
+export async function fetchSevenElevenJan(jan, fetchTextFn = null) {
+  const sCompany = decodeSCompanyCode(jan);
+  if (!sCompany) return [];
+  const itemCode = sCompany.departmentCode + sCompany.itemCode;
+  await waitRetailSlots.sevenEleven();
+  const url = 'https://www.sej.co.jp/products/a/item/' + itemCode + '/';
+  try {
+    return parseSevenElevenHtml(await fetchTextLimited(url, fetchTextFn), itemCode, url);
+  } catch (error) {
+    if (/HTTP 404/.test(String(error?.message ?? error))) return [];
+    throw error;
+  }
 }
 
 export function parseBraveResults(json, jan) {
@@ -2491,6 +2548,13 @@ if (entry) pmdaResult.drugPrice = entry;
 if (cache) cache[jan] = pmdaResult;
 return pmdaResult;
 }
+}
+const sCompany = decodeSCompanyCode(jan);
+if (sCompany && retailEnabled) {
+  const sejHits = await fetchSevenElevenJan(jan, fetchTextFn).catch(() => []);
+  const sejResult = mergeSourceResults(jan, [{ source: 'セブン-イレブン公式（6桁ID照合）', group: 'official', hits: sejHits }]);
+  if (sejResult && cache) cache[jan] = sejResult;
+  return sejResult;
 }
 if (jan.length === 20 || jan.length === 22 || jan.length === 24 || jan.length === 26 || isDiscountCode8(jan) || (jan.length === 13 && jan.startsWith('192')) || classifyJanCode(jan).kind.includes('インストア')) return null;
 

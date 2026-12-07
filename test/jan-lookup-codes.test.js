@@ -262,6 +262,50 @@ test('S-company sales-deadline JAN-13 is distinguished by constrained fields', a
   assert.equal(decodeSCompanyCode('2710018801688'), null);
 });
 
+test('S-company code looks up sej.co.jp by 6-digit dept+item code when retailEnabled', async () => {
+  const { lookupJan, parseSevenElevenHtml, gs1CheckDigit } = await import('../src/janLookup.js');
+  const sejHtml = `<html><head><meta property="og:title" content="味付海苔海老マヨネーズ"></head><body>
+    <h1>味付海苔海老マヨネーズ</h1>
+    <div class="item_price"><p>218円（税込235.44円）</p></div>
+    <img src="https://img-afd.7api-01.dp1.sej.co.jp/item-image/042248/TEST.jpg">
+  </body></html>`;
+  const hits = parseSevenElevenHtml(sejHtml, '042248', 'https://www.sej.co.jp/products/a/item/042248/');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].name, '味付海苔海老マヨネーズ');
+  assert.equal(hits[0].price, 235);
+  assert.equal(hits[0].priceExclTax, 218);
+  assert.equal(hits[0].taxRate, 8);
+  assert.equal(hits[0].brand, 'セブン-イレブン');
+
+  // Construct valid S-company JAN-13 for dept 04 + item 2248 + round 1 + vendor 5 + hour 14 + Mon(1)
+  const body = '204224815141';
+  const jan = body + String(gs1CheckDigit(body));
+  const result = await lookupJan(jan, {
+    retailEnabled: true,
+    yahooAppId: 'unused',
+    fetchTextFn: async (url) => {
+      assert.equal(url, 'https://www.sej.co.jp/products/a/item/042248/');
+      return sejHtml;
+    },
+    fetchJsonFn: async () => { throw new Error('shopping APIs must not be called for S-company code'); }
+  });
+  assert.equal(result.name, '味付海苔海老マヨネーズ');
+  assert.equal(result.maker, 'セブン-イレブン');
+  assert.equal(result.price.median, 235);
+  assert.equal(result.price.priceExclTax, 218);
+  assert.equal(result.price.taxRate, 8);
+  assert.equal(result.source, 'セブン-イレブン公式（6桁ID照合）');
+
+  // 404 returns null without touching shopping APIs
+  const miss = await lookupJan(jan, {
+    retailEnabled: true,
+    yahooAppId: 'unused',
+    fetchTextFn: async () => { throw new Error('HTTP 404 for www.sej.co.jp'); },
+    fetchJsonFn: async () => { throw new Error('shopping APIs must not be called on sej 404'); }
+  });
+  assert.equal(miss, null);
+});
+
 test('22-digit JAN+kind+value discount label decodes (real samples)', async () => {
   const { decodeInstoreCode, classifyJanCode, parseJanCode } = await import('../src/janLookup.js');
   const percent = decodeInstoreCode('4901737832147030000502');
