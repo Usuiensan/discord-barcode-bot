@@ -63,7 +63,7 @@ export function formatCsvNumber(value) {
 }
 
 export function formatSheetCompactRow(summary) {
-  return `${sanitizeCsvCell(summary?.name || '')},${formatCsvNumber(summary?.amount)}\n`;
+  return `${sanitizeCsvCell(summary?.compactName ?? summary?.name ?? '')},${formatCsvNumber(summary?.amount)}\n`;
 }
 
 export function formatSheetHeaderRow() {
@@ -196,7 +196,7 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
   let makerOwner = '';
   const makerTarget = result?.jan || effectiveCode;
   const targetCls = classifyJanCode(makerTarget);
-  if (makerTarget.length <= 14 && !makerTarget.startsWith('192') && !/(インストア|値引き|CVP|エコ割|NON-PLU)/.test(targetCls.kind)) {
+  if (makerTarget.length <= 14 && !makerTarget.startsWith('192') && !/(インストア|値引き|割引|CVP|エコ割|NON-PLU)/.test(targetCls.kind)) {
     makerCode = makerCodeOf(makerTarget);
     if (makerCode) {
       if (result?.maker && result.maker !== '不明') {
@@ -243,8 +243,13 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
       amount = -decoded.discountAmount;
     }
 
+    const shortDiscount = decoded.discountRate
+      ? `${decoded.discountRate}%引き`
+      : decoded.discountAmount
+        ? `${decoded.discountAmount.toLocaleString('ja-JP')}円引き`
+        : (decoded.discountKind ?? '売価変更');
     if (decoded.basePrice && amount != null && amount > 0) {
-      priceNote = `元価格 ${decoded.basePrice.toLocaleString('ja-JP')}円 → ${amount.toLocaleString('ja-JP')}円（${discountText}）`;
+      priceNote = `元価格 ${decoded.basePrice.toLocaleString('ja-JP')}円 → ${amount.toLocaleString('ja-JP')}円（${shortDiscount}${decoded.estimated ? '・推定' : ''}）`;
     } else if (result?.price) {
       priceNote = `${priceText(result)}${discountText ? ` / ${discountText}` : ''}`;
     } else {
@@ -316,6 +321,34 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
     }
   }
 
+  // Compact 2-column display name for /sheet/<token>/jan.csv ("商品名,単価")
+  const catalogName = result?.shortName || result?.name || '';
+  let compactName = name;
+  if (decoded?.isDiscountLabel) {
+    const baseText = basePrice ? `通常価格${basePrice.toLocaleString('ja-JP')}円` : '';
+    let phrase = '';
+    if (decoded.discountRate) {
+      phrase = baseText ? `${baseText}を${decoded.discountRate}%割引` : `${decoded.discountRate}%割引`;
+    } else if (decoded.discountAmount) {
+      const yen = `${decoded.discountAmount.toLocaleString('ja-JP')}円`;
+      phrase = baseText ? `${baseText}を${yen}値引` : `${yen}値引`;
+    } else if (decoded.newPrice != null || decoded.finalPrice != null) {
+      phrase = baseText ? `${baseText}から売価変更` : '売価変更';
+    } else {
+      phrase = cls.kind;
+    }
+    if (decoded.estimated) phrase += '（推定）';
+    if (catalogName) {
+      compactName = `${catalogName}（${phrase}）`;
+    } else if (cls.kind.includes('エコ割')) {
+      compactName = `ファミリーマート エコ割（${phrase}）`;
+    } else {
+      compactName = phrase;
+    }
+  } else if (decoded?.price) {
+    compactName = decoded.priceCdValid ? 'インストア（NON-PLU）' : 'インストア（NON-PLU・推定）';
+  }
+
   const brand = (result?.maker && result.maker !== '不明' ? result.maker : '') || makerOwner || '';
 
   return {
@@ -326,6 +359,7 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
     checkDigitOk: true,
     checkDigitText,
     name,
+    compactName,
     brand,
     amount,
     embeddedPrice: decoded?.price ?? null,

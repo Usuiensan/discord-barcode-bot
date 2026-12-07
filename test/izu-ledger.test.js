@@ -127,12 +127,13 @@ test('spreadsheet IMPORTDATA resolves NON-PLU, instore, discounts, 2-row EAN-13,
   assert.equal(nonPluA.embeddedPrice, 178);
   assert.equal(nonPluA.priceCdValid, true);
   assert.match(nonPluA.priceNote, /プライスCD一致/);
-  assert.match(formatSheetCompactRow(nonPluA), /,178\n$/);
+  assert.equal(formatSheetCompactRow(nonPluA), '"インストア（NON-PLU）",178\n');
 
   // NON-PLU Type C (no price CD) and JAN-8 NON-PLU
   const nonPluC = await janLookupResponse('0400657302708', noNet);
   assert.equal(nonPluC.amount, 270);
   assert.equal(nonPluC.priceCdValid, false);
+  assert.equal(formatSheetCompactRow(nonPluC), '"インストア（NON-PLU・推定）",270\n');
   const jan8NonPlu = await janLookupResponse('27101056', noNet);
   assert.equal(jan8NonPlu.amount, 105);
 
@@ -143,12 +144,23 @@ test('spreadsheet IMPORTDATA resolves NON-PLU, instore, discounts, 2-row EAN-13,
   assert.equal(aeon92.amount, 238);
   assert.match(aeon92.discountText, /20%引き/);
   assert.equal(aeon92.checkDigitText, '✓ 一致');
+  assert.equal(formatSheetCompactRow(aeon92), '"通常価格298円を20%割引",238\n');
+
+  // 20-digit yen-off over NON-PLU
+  const yenOff20 = await janLookupResponse('02300555084152001003', noNet);
+  assert.equal(formatSheetCompactRow(yenOff20), '"通常価格841円を100円値引",741\n');
 
   // 2-row EAN-13 discount passed in one cell (space-separated)
   const twoRow = await janLookupResponse('2802441140028 2998100002780', noNet);
   assert.equal(twoRow.baseJan, '0244114002981');
   assert.equal(twoRow.amount, 278);
   assert.match(twoRow.kind, /2段値引き/);
+  assert.equal(formatSheetCompactRow(twoRow), '"通常価格298円から売価変更",278\n');
+
+  // 8-digit standalone discount must not emit a maker code
+  const disc8 = await janLookupResponse('99200040', noNet);
+  assert.equal(disc8.makerCode, '');
+  assert.equal(formatSheetCompactRow(disc8), '"40%割引（推定）",\n');
 
   // Book 2nd code, magazine add-on, S-company, Famima Eco, Seiyu CVP, Korean time barcode
   const book = await janLookupResponse('1920282012807', noNet);
@@ -197,6 +209,7 @@ test('full 15-column barcode CSV exposes Discord-equivalent product, discount, m
   });
 
   assert.equal(summary.name, 'テスト菓子（20%引き（割引後 約160円））');
+  assert.equal(formatSheetCompactRow(summary), '"テスト菓子（通常価格200円を20%割引）",160\n');
   assert.equal(summary.amount, 160);
   assert.equal(summary.baseJan, '4902410735496');
   assert.equal(summary.basePrice, 200);
