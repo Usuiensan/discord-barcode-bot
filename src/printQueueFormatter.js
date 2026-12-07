@@ -17,7 +17,7 @@ export function buildPrintQueueMessage(result, options = {}) {
   const priceLine = result?.price ? priceText(result) : '';
   const barcodeType = inferPrinterBarcodeType(code);
 
-  const lines = [`**${title}**`];
+  const lines = [`${prefix}noheader`, `**${title}**`];
   if (maker) lines.push(maker);
   if (priceLine) lines.push(priceLine);
   if (result?.discountSummary) lines.push(String(result.discountSummary));
