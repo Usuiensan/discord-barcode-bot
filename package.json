@@ -1,0 +1,19 @@
+{
+  "name": "discord-barcode-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Discord barcode / JAN / NON-PLU / Code 128 decoder and product lookup bot with Discord print-queue integration.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test",
+    "check": "node --check src/index.js && node --check src/config.js && node --check src/janLookup.js && node --check src/drugPrice.js && node --check src/printQueueFormatter.js && node --check src/discordMessageOptions.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.15.3",
+    "dotenv": "^16.4.5"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
