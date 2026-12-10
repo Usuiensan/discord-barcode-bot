@@ -2630,7 +2630,9 @@ if (rakutenAppId) jobs.push(fetchRakutenJan(jan, rakutenAppId, fetchJsonFn).then
 await Promise.all(jobs);
 // The ITF code itself is rarely indexed; manufacturer/retailer pages
 // usually state the case count next to the product name instead.
+let packSource = 'itf';
 if (!texts.some((text) => extractItfPackCount(text)) && braveToken && innerName) {
+packSource = 'name';
 try {
 const url = new URL('https://api.search.brave.com/res/v1/web/search');
 url.searchParams.set('q', innerName + ' ケース 入数');
@@ -2649,7 +2651,8 @@ for (const text of texts) {
 const pack = extractItfPackCount(text);
 if (pack) votes.set(pack, (votes.get(pack) || 0) + 1);
 }
-return [...votes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+const pack = [...votes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+return { pack, source: pack ? packSource : '' };
 }
 
 export async function lookupJan(jan, options = {}) {
@@ -2748,8 +2751,8 @@ const gtin13 = body + gs1CheckDigit(body);
 if (isValidJanCheckDigit(gtin13)) {
 const inner = await lookupJan(gtin13, options);
 if (inner) {
-const pack = await fetchItfPackInfo(jan, options, inner.name);
-result = { ...inner, jan, gtin13, casePack: pack, itfIndicator: jan[0],
+const { pack, source: packSource } = await fetchItfPackInfo(jan, options, inner.name);
+result = { ...inner, jan, gtin13, casePack: pack, casePackSource: packSource, itfIndicator: jan[0],
   shortName: inner.shortName + '（ケース' + (pack ? '・' + pack + '入' : '') + '）' };
 }
 }
@@ -2890,7 +2893,7 @@ if (result.drugPrice) {
 fields.push({ name: '薬価', value: drugPriceText(result.drugPrice).replace(/^薬価 /, '') + '（薬価基準）', inline: true });
 }
 if (result.casePack !== undefined) {
-fields.push({ name: '包装', value: 'ケース（ITF-14）・' + itfIndicatorLabel(result.itfIndicator || result.jan[0]) + (result.casePack ? '・入数 ' + result.casePack : '・入数はこのITFコードの検索では不明') + '／単品JAN ' + result.gtin13, inline: false });
+fields.push({ name: '包装', value: 'ケース（ITF-14）・' + itfIndicatorLabel(result.itfIndicator || result.jan[0]) + (result.casePack ? '・入数 ' + result.casePack + (result.casePackSource === 'name' ? '（商品名検索による推定）' : '') : '・入数はこのITFコードの検索では不明') + '／単品JAN ' + result.gtin13, inline: false });
 }
 fields.push(
 { name: 'チェックデジット', value: isValidJanCheckDigit(result.jan) ? '✓ 一致' : '✗ 不一致', inline: true },
