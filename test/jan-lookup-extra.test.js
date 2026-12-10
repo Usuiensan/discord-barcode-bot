@@ -286,10 +286,13 @@ test('general-product ITF-14 falls back to GTIN-13 lookup when PMDA misses', asy
     fetchTextFn: async (url) => { urls.push(url); return '<html></html>'; },
     fetchJsonFn: async (url) => {
       urls.push(url);
-      if (url.includes('4902504100070')) return { status: 1, product: { product_name: '成吉思汗たれ 1.8L', brands: 'ベル食品' } };
+      if (url.includes('4902504100070')) return { status: 1, product: { product_name: '成吉思汗たれ 1.8L 6個', brands: 'ベル食品' } };
       return {};
     }
   });
   assert.ok(urls.some((u) => u.includes('4902504100070')));
-  assert.equal(result.name, '成吉思汗たれ 1.8L');
+  assert.equal(result.name, '成吉思汗たれ 1.8L 6個');
+  assert.equal(result.jan, '14902504100077');
+  assert.equal(result.casePack, '6個');
+  assert.match(result.shortName, /（ケース・6個入）$/);
 });

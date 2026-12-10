@@ -2677,7 +2677,15 @@ if (!result) {
 // the indicator and recomputing its check digit, then search normally.
 const body = jan.slice(1, 13);
 const gtin13 = body + gs1CheckDigit(body);
-if (isValidJanCheckDigit(gtin13)) result = await lookupJan(gtin13, options);
+if (isValidJanCheckDigit(gtin13)) {
+const inner = await lookupJan(gtin13, options);
+if (inner) {
+const packMatch = String(inner.name || '').normalize('NFKC').match(/(\d+)\s*(個|本|缶|袋|箱|パック)(?!\s*[×xX])/g);
+const pack = packMatch ? packMatch[packMatch.length - 1].replace(/\s+/g, '') : '';
+result = { ...inner, jan, gtin13, casePack: pack,
+  shortName: inner.shortName + '（ケース' + (pack ? '・' + pack + '入' : '') + '）' };
+}
+}
 }
 }
 if (!result && jan.length !== 14) {
@@ -2813,6 +2821,9 @@ fields.push({ name: '一般名／成分名', value: result.genericName, inline: 
 }
 if (result.drugPrice) {
 fields.push({ name: '薬価', value: drugPriceText(result.drugPrice).replace(/^薬価 /, '') + '（薬価基準）', inline: true });
+}
+if (result.casePack !== undefined) {
+fields.push({ name: '包装', value: 'ケース（ITF-14）' + (result.casePack ? '・入数 ' + result.casePack : '・入数不明') + '／単品JAN ' + result.gtin13, inline: false });
 }
 fields.push(
 { name: 'チェックデジット', value: isValidJanCheckDigit(result.jan) ? '✓ 一致' : '✗ 不一致', inline: true },
