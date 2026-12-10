@@ -278,3 +278,18 @@ test('new and used prices are summarized separately', () => {
   assert.equal(result.price.median, 41000);
   assert.equal(result.usedPrice.median, 21000);
 });
+
+test('general-product ITF-14 falls back to GTIN-13 lookup when PMDA misses', async () => {
+  const urls = [];
+  const result = await lookupJan('14902504100077', {
+    pmdaEnabled: true,
+    fetchTextFn: async (url) => { urls.push(url); return '<html></html>'; },
+    fetchJsonFn: async (url) => {
+      urls.push(url);
+      if (url.includes('4902504100070')) return { status: 1, product: { product_name: '成吉思汗たれ 1.8L', brands: 'ベル食品' } };
+      return {};
+    }
+  });
+  assert.ok(urls.some((u) => u.includes('4902504100070')));
+  assert.equal(result.name, '成吉思汗たれ 1.8L');
+});

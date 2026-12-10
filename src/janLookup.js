@@ -2669,6 +2669,13 @@ result = mergeSourceResults(jan, [{ source: '国立国会図書館', group: 'off
 if (!result && jan.length === 14) {
 const pmdaHits = pmdaEnabled ? await fetchPmdaJan(jan, fetchTextFn).catch(() => []) : [];
 result = mergeSourceResults(jan, [{ source: 'PMDA医薬品情報', group: 'official', hits: pmdaHits }]);
+if (!result) {
+// General-product ITF-14 (not a drug): derive the GTIN-13 by dropping
+// the indicator and recomputing its check digit, then search normally.
+const body = jan.slice(1, 13);
+const gtin13 = body + gs1CheckDigit(body);
+if (isValidJanCheckDigit(gtin13)) result = await lookupJan(gtin13, options);
+}
 }
 if (!result && jan.length !== 14) {
 // Query all enabled structured sources in parallel and merge per field so
