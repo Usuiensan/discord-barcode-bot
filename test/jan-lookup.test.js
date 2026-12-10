@@ -51,6 +51,7 @@ test('cleans product names without truncating them', () => {
     '天然水スパークリングレモン500ml'
   );
   assert.equal(shortenProductName('ポカリスエット 300ml', '大塚製薬'), 'ポカリスエット300ml');
+  assert.equal(shortenProductName('十勝豚丼のたれ 2.3kg 1072301 6個 （直送品）', 'ソラチ'), '十勝豚丼のたれ2.3kg1072301 6個（直送品）');
   assert.equal(shortenProductName('ポカリスエット ３００ｍｌ', '大塚製薬'), 'ポカリスエット３００ｍｌ');
 });
 
