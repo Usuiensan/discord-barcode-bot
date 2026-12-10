@@ -298,3 +298,42 @@ test('general-product ITF-14 falls back to GTIN-13 lookup when PMDA misses', asy
   assert.equal(result.casePack, '6個');
   assert.match(result.shortName, /（ケース・6個入）$/);
 });
+
+test('ITF with leading 0 is a case-sale JAN and goes through ordinary JAN lookup', async () => {
+  const urls = [];
+  const result = await lookupJan('04569951110023', {
+    pmdaEnabled: true,
+    braveToken: 'test-token',
+    fetchTextFn: async (url) => { urls.push(url); return '<html></html>'; },
+    fetchJsonFn: async (url) => {
+      urls.push(url);
+      if (url.includes('4569951110023')) return { status: 1, product: { product_name: 'ケース販売商品 6個入', brands: 'テスト' } };
+      return {};
+    }
+  });
+  assert.equal(classifyJanCode('04569951110023').kind, 'ITF-14（0＋ケース販売用JAN）');
+  assert.equal(result.jan, '4569951110023');
+  assert.equal(result.casePack, undefined);
+  assert.doesNotMatch(result.shortName, /（ケース/);
+  assert.ok(!urls.some((u) => u.includes('04569951110023') && !u.includes('pmda.go.jp')));
+});
+
+test('indicator 9 is variable-measure, not a case pack', async () => {
+  const urls = [];
+  const result = await lookupJan('94902504100073', {
+    braveToken: 'test-token',
+    fetchTextFn: async (url) => { urls.push(url); return '<html></html>'; },
+    fetchJsonFn: async (url) => {
+      urls.push(url);
+      if (url.includes('4902504100070')) return { status: 1, product: { product_name: '量り売り商品', brands: 'テスト' } };
+      return {};
+    }
+  });
+  assert.equal(classifyJanCode('94902504100073').kind, 'GTIN-14（不定貫商品）');
+  assert.equal(result.jan, '94902504100073');
+  assert.equal(result.gtin13, '4902504100070');
+  assert.equal(result.variableMeasure, true);
+  assert.equal(result.casePack, undefined);
+  assert.match(result.shortName, /（不定貫）$/);
+  assert.ok(!urls.some((u) => decodeURIComponent(u).includes('ケース 入数')));
+});

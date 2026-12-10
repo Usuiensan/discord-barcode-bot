@@ -428,7 +428,14 @@ const indicator = code[0];
 if (indicator === '0' && !/^0(45|49)/.test(code)) {
 return { kind: 'ITF-14（産直・独自インストア）', detail: '先頭0＋13桁インストアコード（わくわく広場・タカヨシ産直等）のITF-14形式です。' };
 }
-const unit = indicator === '0' ? '調剤包装単位' : indicator === '1' ? '販売包装単位' : indicator === '2' ? '元梱包装単位' : '集合包装';
+if (indicator === '9') {
+return { kind: 'GTIN-14（不定貫商品）', detail: 'インジケータ9は不定貫商品（重量・長さ等の単位あたりで取引される量り売り等）用で、ケース等の集合包装には使いません。数量は不定です。' };
+}
+if (indicator === '0') {
+if (code.startsWith('04987')) return { kind: 'GTIN-14（調剤包装単位）', detail: '医療用医薬品のPTPシート等の調剤包装単位で、GTIN-13に先頭0を付けた14桁です。PMDAの医薬品情報で照会します。' };
+return { kind: 'ITF-14（0＋ケース販売用JAN）', detail: 'ケース単位で消費者に販売する商品には単品とは別のGTIN-13（JANコード）が設定され、ITFシンボルではその先頭に0を付けて14桁にします。先頭の0はインジケータではないため、0を除いた13桁で通常のJAN検索を行います。' };
+}
+const unit = indicator === '1' ? '販売包装単位' : indicator === '2' ? '元梱包装単位' : '集合包装';
 return { kind: 'GTIN-14（' + unit + '）', detail: '医療用医薬品ではPTPシート等の調剤包装単位にGTIN-13へ先頭0を付けた14桁、外箱等の販売包装単位に先頭1、元梱包装単位に先頭2を使います。PMDAの医薬品情報で照会します。' };
 }
 if (code.length === 13) {
@@ -2153,7 +2160,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 7,
+    lookupVersion: 8,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2183,7 +2190,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 7,
+lookupVersion: 8,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -2585,12 +2592,14 @@ export async function fetchGeminiJan(jan, apiKey, options = {}) {
 }
 
 // GTIN-14 indicator (PI): 1-8 only distinguish packaging variants of the
-// same item (assigned by the maker, NOT a count), 0 identifies the package
-// itself as a trade item, 9 is variable-measure. The count for a given
-// indicator must be looked up for that exact ITF code.
+// same item (assigned by the maker, NOT a count); the count for a given
+// indicator must be looked up for that exact ITF code. 9 is reserved for
+// variable-measure items and is never a case pack. A leading 0 is not an
+// indicator at all: a case sold to consumers gets its own GTIN-13, and
+// the ITF symbol carries that GTIN-13 with a leading zero, so it goes
+// through the ordinary JAN lookup as the 13-digit code.
 export function itfIndicatorLabel(indicator) {
-if (indicator === '0') return '集合包装を1商品として識別（ケース販売）';
-if (indicator === '9') return '計量商品用';
+if (indicator === '9') return '不定貫商品（量り売り等・数量不定）';
 return '荷姿区別（インジケータ' + indicator + '）';
 }
 
@@ -2662,7 +2671,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 7 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 8 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -2741,6 +2750,12 @@ result = mergeSourceResults(jan, [{ source: '国立国会図書館', group: 'off
 }
 }
 if (!result && jan.length === 14) {
+if (/^0(45|49)/.test(jan)) {
+// Leading zero is not an indicator: this is a GTIN-13 (e.g. a case
+// sold to consumers under its own JAN) shown in an ITF symbol.
+// Search it as the ordinary 13-digit JAN, with no case-pack lookup.
+result = await lookupJan(jan.slice(1), options);
+} else {
 const pmdaHits = pmdaEnabled ? await fetchPmdaJan(jan, fetchTextFn).catch(() => []) : [];
 result = mergeSourceResults(jan, [{ source: 'PMDA医薬品情報', group: 'official', hits: pmdaHits }]);
 if (!result) {
@@ -2751,9 +2766,17 @@ const gtin13 = body + gs1CheckDigit(body);
 if (isValidJanCheckDigit(gtin13)) {
 const inner = await lookupJan(gtin13, options);
 if (inner) {
+if (jan[0] === '9') {
+// Indicator 9 is variable-measure: quantity is indefinite, so
+// there is no case pack count to look up.
+result = { ...inner, jan, gtin13, variableMeasure: true, itfIndicator: '9',
+  shortName: inner.shortName + '（不定貫）' };
+} else {
 const { pack, source: packSource } = await fetchItfPackInfo(jan, options, inner.name);
 result = { ...inner, jan, gtin13, casePack: pack, casePackSource: packSource, itfIndicator: jan[0],
   shortName: inner.shortName + '（ケース' + (pack ? '・' + pack + '入' : '') + '）' };
+}
+}
 }
 }
 }
@@ -2892,7 +2915,9 @@ fields.push({ name: '一般名／成分名', value: result.genericName, inline: 
 if (result.drugPrice) {
 fields.push({ name: '薬価', value: drugPriceText(result.drugPrice).replace(/^薬価 /, '') + '（薬価基準）', inline: true });
 }
-if (result.casePack !== undefined) {
+if (result.variableMeasure) {
+fields.push({ name: '包装', value: '不定貫商品（GTIN-14・インジケータ9）・数量不定（量り売り等）／基本JAN ' + result.gtin13, inline: false });
+} else if (result.casePack !== undefined) {
 fields.push({ name: '包装', value: 'ケース（ITF-14）・' + itfIndicatorLabel(result.itfIndicator || result.jan[0]) + (result.casePack ? '・入数 ' + result.casePack + (result.casePackSource === 'name' ? '（商品名検索による推定）' : '') : '・入数はこのITFコードの検索では不明') + '／単品JAN ' + result.gtin13, inline: false });
 }
 fields.push(
