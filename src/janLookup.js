@@ -2609,7 +2609,7 @@ if (match) return match[1] + (match[2] || '個');
 return '';
 }
 
-async function fetchItfPackInfo(jan, options) {
+async function fetchItfPackInfo(jan, options, innerName = '') {
 const texts = [];
 const { braveToken = '', yahooAppId = '', rakutenAppId = '', fetchJsonFn } = options;
 const jobs = [];
@@ -2628,6 +2628,22 @@ if (text.includes(jan) || String(r.url ?? '').includes(jan)) texts.push(text.rep
 if (yahooAppId) jobs.push(fetchYahooJan(jan, yahooAppId, fetchJsonFn).then((hits) => texts.push(...hits.map((h) => h.name))).catch(() => {}));
 if (rakutenAppId) jobs.push(fetchRakutenJan(jan, rakutenAppId, fetchJsonFn).then((hits) => texts.push(...hits.map((h) => h.name))).catch(() => {}));
 await Promise.all(jobs);
+// The ITF code itself is rarely indexed; manufacturer/retailer pages
+// usually state the case count next to the product name instead.
+if (!texts.some((text) => extractItfPackCount(text)) && braveToken && innerName) {
+try {
+const url = new URL('https://api.search.brave.com/res/v1/web/search');
+url.searchParams.set('q', innerName + ' ケース 入数');
+url.searchParams.set('country', 'JP');
+url.searchParams.set('search_lang', 'ja');
+url.searchParams.set('count', '10');
+const json = await fetchBraveSearch(url, braveToken, fetchJsonFn);
+for (const r of json?.web?.results ?? []) {
+const text = (String(r.title ?? '') + ' ' + String(r.description ?? '')).replace(/<[^>]+>/g, '');
+if (/(ケース|1箱|箱買い)/.test(text)) texts.push(text);
+}
+} catch {}
+}
 const votes = new Map();
 for (const text of texts) {
 const pack = extractItfPackCount(text);
@@ -2732,7 +2748,7 @@ const gtin13 = body + gs1CheckDigit(body);
 if (isValidJanCheckDigit(gtin13)) {
 const inner = await lookupJan(gtin13, options);
 if (inner) {
-const pack = await fetchItfPackInfo(jan, options);
+const pack = await fetchItfPackInfo(jan, options, inner.name);
 result = { ...inner, jan, gtin13, casePack: pack, itfIndicator: jan[0],
   shortName: inner.shortName + '（ケース' + (pack ? '・' + pack + '入' : '') + '）' };
 }
