@@ -283,9 +283,11 @@ test('general-product ITF-14 falls back to GTIN-13 lookup when PMDA misses', asy
   const urls = [];
   const result = await lookupJan('14902504100077', {
     pmdaEnabled: true,
+    braveToken: 'test-token',
     fetchTextFn: async (url) => { urls.push(url); return '<html></html>'; },
     fetchJsonFn: async (url) => {
       urls.push(url);
+      if (url.includes('api.search.brave.com') && url.includes('14902504100077')) return { web: { results: [{ title: '成吉思汗たれ', description: 'ITF 14902504100077 入数：6個', url: 'https://example.jp/item' }] } };
       if (url.includes('4902504100070')) return { status: 1, product: { product_name: '成吉思汗たれ 1.8L 6個', brands: 'ベル食品' } };
       return {};
     }

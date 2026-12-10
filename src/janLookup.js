@@ -2584,6 +2584,58 @@ export async function fetchGeminiJan(jan, apiKey, options = {}) {
   }
 }
 
+// GTIN-14 indicator (PI): 1-8 only distinguish packaging variants of the
+// same item (assigned by the maker, NOT a count), 0 identifies the package
+// itself as a trade item, 9 is variable-measure. The count for a given
+// indicator must be looked up for that exact ITF code.
+export function itfIndicatorLabel(indicator) {
+if (indicator === '0') return '集合包装を1商品として識別（ケース販売）';
+if (indicator === '9') return '計量商品用';
+return '荷姿区別（インジケータ' + indicator + '）';
+}
+
+export function extractItfPackCount(text) {
+const normalized = String(text ?? '').normalize('NFKC');
+const patterns = [
+/入数\s*[:：]?\s*(\d+)\s*(個|本|缶|袋|箱|パック|枚)?/,
+/(\d+)\s*(個|本|缶|袋|箱|パック|枚)\s*入/,
+/ケース\s*(\d+)\s*(個|本|缶|袋|箱|パック|枚)/,
+/[×xX]\s*(\d+)\s*(個|本|缶|袋|箱|パック|枚)(?!\s*(?:ml|g|kg|L))/i
+];
+for (const pattern of patterns) {
+const match = normalized.match(pattern);
+if (match) return match[1] + (match[2] || '個');
+}
+return '';
+}
+
+async function fetchItfPackInfo(jan, options) {
+const texts = [];
+const { braveToken = '', yahooAppId = '', rakutenAppId = '', fetchJsonFn } = options;
+const jobs = [];
+if (braveToken) jobs.push((async () => {
+const url = new URL('https://api.search.brave.com/res/v1/web/search');
+url.searchParams.set('q', jan);
+url.searchParams.set('country', 'JP');
+url.searchParams.set('search_lang', 'ja');
+url.searchParams.set('count', '10');
+const json = await fetchBraveSearch(url, braveToken, fetchJsonFn);
+for (const r of json?.web?.results ?? []) {
+const text = String(r.title ?? '') + ' ' + String(r.description ?? '');
+if (text.includes(jan) || String(r.url ?? '').includes(jan)) texts.push(text.replace(/<[^>]+>/g, ''));
+}
+})().catch(() => {}));
+if (yahooAppId) jobs.push(fetchYahooJan(jan, yahooAppId, fetchJsonFn).then((hits) => texts.push(...hits.map((h) => h.name))).catch(() => {}));
+if (rakutenAppId) jobs.push(fetchRakutenJan(jan, rakutenAppId, fetchJsonFn).then((hits) => texts.push(...hits.map((h) => h.name))).catch(() => {}));
+await Promise.all(jobs);
+const votes = new Map();
+for (const text of texts) {
+const pack = extractItfPackCount(text);
+if (pack) votes.set(pack, (votes.get(pack) || 0) + 1);
+}
+return [...votes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+}
+
 export async function lookupJan(jan, options = {}) {
 const { yahooAppId = '', rakutenAppId = '', braveToken = '', geminiApiKey = '', geminiModel = 'gemini-3.5-flash-lite', upcItemDbEnabled = true, upcItemDbMinIntervalMs = 10000, cache = null, fetchJsonFn, fetchTextFn, fetchGeminiFn } = options;
 const aeonEnabled = options.aeonEnabled ?? Boolean(fetchTextFn);
@@ -2680,9 +2732,8 @@ const gtin13 = body + gs1CheckDigit(body);
 if (isValidJanCheckDigit(gtin13)) {
 const inner = await lookupJan(gtin13, options);
 if (inner) {
-const packMatch = String(inner.name || '').normalize('NFKC').match(/(\d+)\s*(個|本|缶|袋|箱|パック)(?!\s*[×xX])/g);
-const pack = packMatch ? packMatch[packMatch.length - 1].replace(/\s+/g, '') : '';
-result = { ...inner, jan, gtin13, casePack: pack,
+const pack = await fetchItfPackInfo(jan, options);
+result = { ...inner, jan, gtin13, casePack: pack, itfIndicator: jan[0],
   shortName: inner.shortName + '（ケース' + (pack ? '・' + pack + '入' : '') + '）' };
 }
 }
@@ -2823,7 +2874,7 @@ if (result.drugPrice) {
 fields.push({ name: '薬価', value: drugPriceText(result.drugPrice).replace(/^薬価 /, '') + '（薬価基準）', inline: true });
 }
 if (result.casePack !== undefined) {
-fields.push({ name: '包装', value: 'ケース（ITF-14）' + (result.casePack ? '・入数 ' + result.casePack : '・入数不明') + '／単品JAN ' + result.gtin13, inline: false });
+fields.push({ name: '包装', value: 'ケース（ITF-14）・' + itfIndicatorLabel(result.itfIndicator || result.jan[0]) + (result.casePack ? '・入数 ' + result.casePack : '・入数はこのITFコードの検索では不明') + '／単品JAN ' + result.gtin13, inline: false });
 }
 fields.push(
 { name: 'チェックデジット', value: isValidJanCheckDigit(result.jan) ? '✓ 一致' : '✗ 不一致', inline: true },
