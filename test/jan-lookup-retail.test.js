@@ -9,6 +9,8 @@ parseAskulSearchHtml,
 parseBraveResults,
 parseCanDoHtml,
 parseOgProductHtml,
+parseSevenElevenHtml,
+parseFamimaFfHtml,
 parseShopifyProductJson,
 parseWattsSearchHtml
 } from '../src/janLookup.js';
@@ -94,7 +96,7 @@ throw new Error('HTTP 404 for test');
 assert.equal(result.source, 'キャンドゥ');
 assert.equal(result.price.median, 110);
 assert.equal(cache[jan].price.median, 110);
-assert.equal(cache[jan].lookupVersion, 9);
+assert.equal(cache[jan].lookupVersion, 10);
 });
 
 test('parseOgProductHtml rejects generic storefront/SPA shell titles like Rakuten Netsuper', () => {
@@ -130,4 +132,22 @@ const html = `<html><head><script type="application/ld+json">{"@type":"Product",
 <p>販売を終了しました</p><p>価格198円</p><p>※価格は店舗や掲載場所で異なる場合があります。</p>
 <table><tr><th>商品コード</th><td>4987379903810</td></tr></table></body></html>`;
 assert.equal(extractPageUnitPrice(html, '4987379903810'), 198);
+});
+
+test('og retail parser falls back to labelled price when structured price is 0', () => {
+const html = `<html><head><meta property="og:title" content="ヴイメディカルドロップ オレンジ味 20粒 (販売終了)">
+<meta property="og:image" content="https://example.jp/drop.jpg">
+<script type="application/ld+json">{"@type":"Product","offers":{"price":0}}</script></head>
+<body><p>価格198円</p><p>商品コード 4987379903810</p></body></html>`;
+const hits = parseOgProductHtml(html, '4987379903810', 'https://www.cainz.com/g/4987379903810.html');
+assert.equal(hits[0].price, 198);
+});
+
+test('seven-eleven and famima parsers accept labelled price variants', () => {
+const sej = `<html><head><meta property="og:title" content="おにぎり | セブン-イレブン"></head>
+<body><p>税込価格 149円</p></body></html>`;
+assert.equal(parseSevenElevenHtml(sej, '042248', 'https://www.sej.co.jp/products/a/item/042248/')[0].price, 149);
+const fm = `<html><head><meta property="og:title" content="おむすび | 商品情報"></head>
+<body><p>売価 138円</p></body></html>`;
+assert.equal(parseFamimaFfHtml(fm, '0410328', 'https://www.family.co.jp/goods/omusubi/0410328.html')[0].price, 138);
 });
