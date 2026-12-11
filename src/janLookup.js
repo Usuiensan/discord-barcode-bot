@@ -1217,7 +1217,9 @@ export function extractPageUnitPrice(html, jan) {
   if (metaPrice) return metaPrice;
   const jsonLdPrice = validRetailPrice(String(html ?? '').match(/"price"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?/)?.[1]);
   if (jsonLdPrice) return jsonLdPrice;
-  const labelled = text.normalize('NFKC').match(/価格\s*[:：]?\s*(?:¥|￥)\s*([0-9,]+)\s*(?:円)?\s*[（(]税込[）)]/);
+  const normalized = text.normalize('NFKC');
+  const labelled = normalized.match(/価格\s*[:：]?\s*(?:¥|￥)\s*([0-9,]+)\s*(?:円)?\s*[（(]税込[）)]/)
+    || normalized.match(/価格\s*[:：]?\s*([0-9,]+)\s*円/);
   return labelled ? validRetailPrice(labelled[1].replace(/,/g, '')) : null;
 }
 async function fetchTextLimited(url, fetchTextFn = null, maxBytes = 1000000) {
@@ -2160,7 +2162,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 8,
+    lookupVersion: 9,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2190,7 +2192,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 8,
+lookupVersion: 9,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -2671,7 +2673,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 8 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 9 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {

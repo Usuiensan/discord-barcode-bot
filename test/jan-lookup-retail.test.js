@@ -94,7 +94,7 @@ throw new Error('HTTP 404 for test');
 assert.equal(result.source, 'キャンドゥ');
 assert.equal(result.price.median, 110);
 assert.equal(cache[jan].price.median, 110);
-assert.equal(cache[jan].lookupVersion, 8);
+assert.equal(cache[jan].lookupVersion, 9);
 });
 
 test('parseOgProductHtml rejects generic storefront/SPA shell titles like Rakuten Netsuper', () => {
@@ -122,4 +122,12 @@ test('askul itemIdList and watts embedded search json are parsed', () => {
   const hits = parseWattsSearchHtml(html, '4570190784463');
   assert.equal(hits[0].price, 220);
   assert.equal(hits[0].url, 'https://watts-online.jp/products/51769');
+});
+
+test('cainz labelled price without yen sign is extracted despite JSON-LD price 0', () => {
+const html = `<html><head><script type="application/ld+json">{"@type":"Product","offers":{"price":0,"availability":"OutOfStock"}}</script></head>
+<body><h1>ヴイメディカルドロップ オレンジ味 20粒 (販売終了)</h1>
+<p>販売を終了しました</p><p>価格198円</p><p>※価格は店舗や掲載場所で異なる場合があります。</p>
+<table><tr><th>商品コード</th><td>4987379903810</td></tr></table></body></html>`;
+assert.equal(extractPageUnitPrice(html, '4987379903810'), 198);
 });
