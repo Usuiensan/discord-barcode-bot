@@ -120,6 +120,17 @@ return gs1CheckDigit(code.slice(0, -1)) === Number(code.at(-1));
 
 // Standard 4-digit price check digit (weights 2-, 2-, 3, 5- -> (sum % 10) * 3 % 10).
 // Used in NON-PLU digit 8 (0-based index 7) and AEON 24-digit 92-form digit 4 (index 3).
+// A UPC-A (12 digits) is stored/searched as GTIN-13 by prefixing 0, but
+// overseas shops and databases usually print the 12-digit UPC form
+// (e.g. Shure MV360: GTIN-13 0042406954099 = UPC 042406954099).
+// Exact-match checks must accept either spelling of the same code.
+export function equivalentCodeForms(jan) {
+const code = String(jan ?? '');
+if (/^0\d{12}$/.test(code)) return [code, code.slice(1)];
+if (/^\d{12}$/.test(code)) return [code, '0' + code];
+return [code];
+}
+
 export function priceCheckDigit4(p4) {
 if (!/^\d{4}$/.test(p4 ?? '')) return null;
 const w2m = [0, 2, 4, 6, 8, 9, 1, 3, 5, 7];
@@ -1063,7 +1074,7 @@ unitPrice: packCount >= 24? Math.round(median / packCount): null
 export function parseYahooHits(json, jan, strictJanMatch = false) {
 const hits = Array.isArray(json?.hits)? json.hits: [];
 return hits
-.filter((hit) => (strictJanMatch ? String(hit.janCode ?? '') === jan : !hit.janCode || String(hit.janCode) === jan))
+.filter((hit) => (strictJanMatch ? String(hit.janCode ?? '') === jan : !hit.janCode || equivalentCodeForms(jan).includes(String(hit.janCode))))
 .map((hit) => {
 const parents = (Array.isArray(hit.parentBrands)? hit.parentBrands: [])
 .map((entry) => String(entry?.name?? ''))
@@ -1089,7 +1100,7 @@ export function parseRakutenHits(json, jan) {
 const items = Array.isArray(json?.Items)? json.Items: [];
 return items
 .map((entry) => entry.Item?? entry)
-.filter((item) => String(item.itemCaption?? '').includes(jan) || String(item.itemName?? '').includes(jan))
+.filter((item) => equivalentCodeForms(jan).some((form) => String(item.itemCaption?? '').includes(form) || String(item.itemName?? '').includes(form)))
 .map((item) => {
 const name = String(item.itemName?? '');
 return {
@@ -1699,8 +1710,9 @@ if (!url || blockedHost(url)) continue;
 const rawTitle = String(result.title ?? '').replace(/<[^>]+>/g, '');
 const description = String(result.description ?? '').replace(/<[^>]+>/g, '');
 const text = rawTitle + ' ' + description;
-const exactInText = text.includes(jan);
-const exactInUrl = url.includes(jan);
+const codeForms = equivalentCodeForms(jan);
+const exactInText = codeForms.some((form) => text.includes(form));
+const exactInUrl = codeForms.some((form) => url.includes(form));
 if (!exactInText && !exactInUrl) continue;
 let price = extractSnippetPrice(text);
 const titleParts = rawTitle.split(/\s*[|｜]\s*/).filter(Boolean);
@@ -1760,7 +1772,8 @@ return candidates.length ? [candidates[0].hit] : [];
 
 export async function fetchBraveJan(jan, token, fetchJsonFn = null) {
 const url = new URL('https://api.search.brave.com/res/v1/web/search');
-url.searchParams.set('q', jan);
+const braveForms = equivalentCodeForms(jan);
+url.searchParams.set('q', braveForms.length > 1 ? braveForms.map((form) => '"' + form + '"').join(' OR ') : jan);
 url.searchParams.set('country', 'JP');
 url.searchParams.set('search_lang', 'ja');
 url.searchParams.set('count', '10');
@@ -2325,7 +2338,8 @@ if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
 // A request ahead in the queue may have tripped the cooldown meanwhile.
 if (upcItemDbCooldownRemainingMs() > 0) throw new Error('upcitemdb cooling down after a quota/rate failure');
 upcItemDbLastStartedAt = Date.now();
-const url = 'https://api.upcitemdb.com/prod/trial/lookup?upc=' + encodeURIComponent(jan);
+const upcForm = /^0\d{12}$/.test(jan) ? jan.slice(1) : jan;
+const url = 'https://api.upcitemdb.com/prod/trial/lookup?upc=' + encodeURIComponent(upcForm);
 try {
 const json = fetchJsonFn
 ? await fetchJsonFn(url)

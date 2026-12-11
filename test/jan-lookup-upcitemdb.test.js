@@ -113,6 +113,23 @@ test('UPCitemdb HTTP failure does not sink other sources', async () => {
   assert.equal(upcItemDbCooldownRemainingMs(), 0, 'plain HTTP 500 must not mute the source');
 });
 
+test('UPCitemdb is queried with the 12-digit UPC form of a padded GTIN-13', async () => {
+  const urls = [];
+  const fetchJsonFn = async (url) => {
+    urls.push(url);
+    if (url.includes('upcitemdb')) {
+      return { code: 'OK', total: 1, items: [{
+        ean: '0042406954099', upc: '042406954099',
+        title: 'Shure MV360 Spatial Audio Microphone Kit', brand: 'Shure', images: []
+      }] };
+    }
+    return { status: 0 };
+  };
+  const result = await lookupJan('0042406954099', { fetchJsonFn, upcItemDbMinIntervalMs: 0 });
+  assert.ok(urls.some((url) => url.includes('upc=042406954099')), urls.join('\n'));
+  assert.equal(result.name, 'Shure MV360 Spatial Audio Microphone Kit');
+});
+
 test('EXCEED_LIMIT mutes UPCitemdb and other sources still answer', async () => {
   let upcCalls = 0;
   const fetchJsonFn = async (url) => {
@@ -160,3 +177,20 @@ test('shortName never collapses to empty when name equals brand', async () => {
   }], 'UPCitemdb');
   assert.equal(result.shortName, 'Brand');
 });
+
+test('padded GTIN-13 of a UPC-A matches pages printing the 12-digit UPC', async () => {
+  const { equivalentCodeForms, parseBraveResults } = await import('../src/janLookup.js');
+  assert.deepEqual(equivalentCodeForms('0042406954099'), ['0042406954099', '042406954099']);
+  assert.deepEqual(equivalentCodeForms('042406954099'), ['042406954099', '0042406954099']);
+  assert.deepEqual(equivalentCodeForms('4902777238333'), ['4902777238333']);
+  const hits = parseBraveResults({
+    web: { results: [{
+      title: 'Shure MV360 Spatial Audio Microphone Kit',
+      url: 'https://example.com/shure-mv360',
+      description: 'UPC: 042406954099'
+    }] }
+  }, '0042406954099');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].name, 'Shure MV360 Spatial Audio Microphone Kit');
+});
+
