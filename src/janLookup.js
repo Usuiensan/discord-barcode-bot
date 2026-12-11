@@ -910,7 +910,7 @@ cleaned = cleaned.replace(/\s*[\d０-９]+(?:[.．][\d０-９]+)?\s*(?:ml|ｍｌ
 const capacity = match.match(/[\d０-９]+(?:[.．][\d０-９]+)?\s*(?:ml|ｍｌ|L|Ｌ|g|ｇ|kg|ｋｇ)/i);
 return capacity? ' ' + capacity[0]: ' ';
 });
-cleaned = cleaned.replace(/\s+/g, ' ').trim();
+cleaned = cleaned.replace(/\s+/g, ' ').trim().replace(/^[\s\/／・\-－—_]+/, '').replace(/[\s\/／・\-－—_]+$/, '');
 // Drop spaces for a compact label, but keep one where removing it would
 // merge two numbers (e.g. product code 1072301 + 6個 -> 10723016個).
 return cleaned.replace(/ /g, (m, offset, str) =>
@@ -2177,7 +2177,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 10,
+    lookupVersion: 11,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2207,7 +2207,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 10,
+lookupVersion: 11,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -2689,7 +2689,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 10 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 11 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {

@@ -194,3 +194,8 @@ test('padded GTIN-13 of a UPC-A matches pages printing the 12-digit UPC', async 
   assert.equal(hits[0].name, 'Shure MV360 Spatial Audio Microphone Kit');
 });
 
+
+test('shortName drops the separator left after removing the brand', async () => {
+  const { shortenProductName } = await import('../src/janLookup.js');
+  assert.equal(shortenProductName('SHURE/MV360', ['SHURE']), 'MV360');
+});
