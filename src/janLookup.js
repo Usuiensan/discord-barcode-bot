@@ -430,8 +430,8 @@ if (code.startsWith('15') && isValidGs1CheckDigit(code)) {
 return { kind: '値引きコード（20桁・15前置形式）', detail: '15＋部門コード＋税込売価5桁＋区分＋C/D（ローソン等）。' };
 }
 const head = classifyJanCode(code.slice(0, 13));
-if (head.kind.includes('インストア')) return { kind: '値引きコード（上貼りシール）', detail: '元のインストアコードに値引き種別（1/5=%引, 2=円引, 3/6/7=売価変更）を組み合わせた20桁コードです。' };
-if (head.kind.startsWith('通常のJAN')) return { kind: '値引きコード（上貼りシール）', detail: '元のJANに値引き種別（1/5=%引, 2=円引, 3/6/7=売価変更）を組み合わせた20桁コードです。' };
+if (head.kind.includes('インストア')) return { kind: '値引きコード（上貼りシール）', detail: '元のインストアコードに値引き種別（1/5=%引, 2=円引, 6/7=売価変更、3は店により%引の区切り／売価変更の両方）を組み合わせた20桁コードです。' };
+if (head.kind.startsWith('通常のJAN')) return { kind: '値引きコード（上貼りシール）', detail: '元のJANに値引き種別（1/5=%引, 2=円引, 6/7=売価変更、3は店により%引の区切り／売価変更の両方）を組み合わせた20桁コードです。' };
 return { kind: '20桁コード', detail: '' };
 }
 if (code.length === 14) {
