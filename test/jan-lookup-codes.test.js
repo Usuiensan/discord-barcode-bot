@@ -376,3 +376,14 @@ test('8-digit 99 discount code decodes (real samples)', async () => {
   assert.equal(classifyJanCode('99200040').kind, '割引コード（8桁）');
   assert.equal(parseJanCode('99200040').checkDigitOk, true);
 });
+
+test('20-digit labels with kind 3 + 000xx decode as percent off (Kyoto Coop form)', async () => {
+  const { decodeInstoreCode } = await import('../src/janLookup.js');
+  // Real labels: base 820 yen 30% off -> 574, base 512 yen 30% off -> 358,
+  // base 779 yen 20% off -> 623. Kind digit 3 here is a separator before
+  // the rate, not a new price of 30/20 yen.
+  assert.equal(decodeInstoreCode('02271343082023000308').finalPrice, 574);
+  assert.equal(decodeInstoreCode('02314204051243000302').finalPrice, 358);
+  assert.equal(decodeInstoreCode('02314501077913000205').finalPrice, 623);
+  assert.equal(decodeInstoreCode('02271343082023000308').estimated, true);
+});

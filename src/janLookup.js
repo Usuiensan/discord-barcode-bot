@@ -837,9 +837,17 @@ const headKind = classifyJanCode(head).kind;
 const kindDigit = code[13];
 const value = Number(code.slice(14, 19));
 if (!value) return null;
-const isPercent = kindDigit === '1' || kindDigit === '5';
+// Kind digit meaning is store-specific: some chains use 3 as a separator
+// before a percent rate (3 + 00030 = 30% off, seen on Kyoto Coop labels),
+// others as new-price. A value under 100 cannot be distinguished from a
+// percent rate by digits alone, so treat 3+000xx (xx a typical rate) as
+// percent-off and mark it estimated; a genuine sub-100-yen new price on
+// such a label would be misread, but a 30-yen price on an 820-yen item is
+// far less plausible than 30% off.
+const isPercent = kindDigit === '1' || kindDigit === '5'
+  || (kindDigit === '3' && value < 100 && value % 5 === 0);
 const isYenOff = kindDigit === '2';
-const isNewPrice = kindDigit === '3' || kindDigit === '6' || kindDigit === '7';
+const isNewPrice = (kindDigit === '3' && !isPercent) || kindDigit === '6' || kindDigit === '7';
 if (!isPercent && !isYenOff && !isNewPrice) return null;
 if (isPercent && value >= 100) return null;
 const basePrice = headKind.includes('インストア') ? Number(head.slice(8, 12)) || null : null;
@@ -847,7 +855,7 @@ const finalPrice = isNewPrice ? value : basePrice ? (isPercent ? Math.round(base
 return {
 isDiscountLabel: true,
 discountKind: isPercent ? '割引' : isYenOff ? '値引' : '売価変更',
-estimated: false,
+estimated: kindDigit === '3' && isPercent,
 baseJan: head,
 basePrice,
 discountRate: isPercent ? value : null,
