@@ -153,6 +153,8 @@ function buildBarcodeInfoFields(jan, makerInfo = null) {
 }
 
 async function resolveMakerInfo(jan, result, cache) {
+  const decoded = decodeInstoreCode(jan);
+  if (decoded?.baseJan) jan = decoded.baseJan;
   if (jan.length > 14 || jan.startsWith('192') || /(インストア|値引き|CVP|エコ割|NON-PLU)/.test(classifyJanCode(jan).kind)) return null;
   const code = makerCodeOf(jan);
   if (!code) return null;
@@ -226,7 +228,9 @@ async function processBarcodeLookup(message, parsed) {
     }
     const detail = finalInfo.cls.kind.startsWith('通常のJAN')
       ? '全ての引き先で商品を特定できませんでした。'
-      : finalInfo.cls.detail;
+      : discount?.isDiscountLabel && discount.baseJan
+        ? finalInfo.cls.detail + '\n元JANの商品・元の価格は全ての引き先で特定できませんでした。'
+        : finalInfo.cls.detail;
     if (detail) embed.setDescription(detail);
     await message.reply(withSilentFlags({ embeds: [embed], components, allowedMentions: { parse: [] } })).catch(() => {});
     return;
