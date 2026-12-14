@@ -2208,7 +2208,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 11,
+    lookupVersion: 12,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2238,7 +2238,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 11,
+lookupVersion: 12,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -2392,10 +2392,10 @@ upcItemDbQueue = run.catch(() => {});
 return run;
 }
 
-async function fetchText(url) {
+async function fetchText(url, timeoutMs = 10000) {
 const response = await fetch(url, {
 headers: { Accept: 'text/html, application/xhtml+xml, application/xml, */*', 'User-Agent': 'discord-printer-bot-jan/1.0 (personal use)' },
-signal: AbortSignal.timeout(10000)
+signal: AbortSignal.timeout(timeoutMs)
 });
 if (!response.ok) throw new Error('HTTP ' + response.status + ' for ' + url);
 return response.text();
@@ -2443,7 +2443,9 @@ url: ''
 
 // ISBN fallback: the National Diet Library (legal deposit coverage).
 export async function fetchNdlIsbnJan(isbn, fetchTextFn = fetchText) {
-const xml = await fetchTextFn('https://ndlsearch.ndl.go.jp/api/opensearch?isbn=' + isbn + '&cnt=1').catch(() => '');
+const url = 'https://ndlsearch.ndl.go.jp/api/opensearch?isbn=' + isbn + '&cnt=1';
+let xml = await fetchTextFn(url, 25000).catch(() => '');
+if (!xml) xml = await fetchTextFn(url, 25000).catch(() => '');
 const titles = [...String(xml).matchAll(/<title>([^<]+)<\/title>/g)].map((m) => m[1]).filter((t) => !t.includes('国立国会図書館'));
 if (titles.length === 0) return [];
 const priceExclTax = Number.parseInt(xmlTag(xml, 'dcndl:price').replace(/[^0-9]/g, ''), 10);
@@ -2720,7 +2722,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 11 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 12 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
