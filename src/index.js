@@ -160,7 +160,9 @@ async function resolveMakerInfo(jan, result, cache) {
   const code = makerCodeOf(jan);
   if (!code) return null;
   if (result?.maker && result.maker !== '不明') return { code, owner: result.maker };
-  const cacheKey = 'owner:' + code;
+  // v2: entries cached by the old title heuristic could name a product
+  // instead of the company, so they must not be read back.
+  const cacheKey = 'owner:v2:' + code;
   if (cache && typeof cache[cacheKey] === 'string') return { code, owner: cache[cacheKey] };
   const owner = /^(45|49)/.test(jan) ? await fetchMakerOwner(code, config.braveSearchApiKey).catch(() => '') : '';
   if (owner && cache) {

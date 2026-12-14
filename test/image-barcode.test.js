@@ -78,6 +78,58 @@ test('webp and rotated images decode too', async () => {
   assert.deepEqual((await decodeBarcodesFromImage(rotated)).map((c) => c.text), [JAN]);
 });
 
+
+test('barcode occupying part of a tall photo with edge clutter decodes', async () => {
+  // Photo-like frame: text rows on top, bright package rim on the right,
+  // dark surface below, barcode label in the middle-lower area.
+  const width = 1000;
+  const height = 2400;
+  const data = Buffer.alloc(width * height * 4);
+  const setPixel = (x, y, value) => {
+    const offset = (y * width + x) * 4;
+    data[offset] = data[offset + 1] = data[offset + 2] = value;
+    data[offset + 3] = 255;
+  };
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let value = 235;
+      if (x > width - 60) value = 255; // bright rim
+      else if (x > width - 140) value = 200 + Math.round((x - (width - 140)) / 2);
+      if (y > 1900) value = 70; // dark surface
+      if (x < 90 && y < 700) value = 110; // finger shadow
+      setPixel(x, y, value);
+    }
+  }
+  // Text-like rows.
+  for (let row = 0; row < 8; row++) {
+    const y0 = 120 + row * 64;
+    for (let x = 140; x < 820; x += 18) {
+      if ((x / 18 + row) % 3 === 0) continue;
+      for (let y = y0; y < y0 + 26; y++) {
+        for (let dx = 0; dx < 11; dx++) setPixel(x + dx, y, 40);
+      }
+    }
+  }
+  // Barcode label.
+  const modules = ean13Modules(JAN);
+  const modulePx = 7;
+  const labelX = 130;
+  const labelY = 1250;
+  for (let y = labelY - 60; y < labelY + 360; y++) {
+    for (let x = labelX - 70; x < labelX + modules.length * modulePx + 70; x++) {
+      setPixel(x, y, 250);
+    }
+  }
+  for (let i = 0; i < modules.length; i++) {
+    if (modules[i] !== '1') continue;
+    for (let y = labelY; y < labelY + 300; y++) {
+      for (let dx = 0; dx < modulePx; dx++) setPixel(labelX + i * modulePx + dx, y, 10);
+    }
+  }
+  const png = await sharp(data, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  assert.deepEqual((await decodeBarcodesFromImage(png)).map((c) => c.text), [JAN]);
+});
+
 test('stacked two-row discount label merges, even when scanned in reverse', async () => {
   const r1Body = '10' + '4901737832';
   const r1 = r1Body + String(gs1CheckDigit(r1Body));

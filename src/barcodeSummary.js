@@ -202,7 +202,8 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
       if (result?.maker && result.maker !== '不明') {
         makerOwner = result.maker;
       } else {
-        const cacheKey = 'owner:' + makerCode;
+        // v2: see resolveMakerInfo in index.js (old entries may be wrong).
+        const cacheKey = 'owner:v2:' + makerCode;
         if (cache && typeof cache[cacheKey] === 'string') {
           makerOwner = cache[cacheKey];
         } else if (/^(45|49)/.test(makerTarget) && braveToken) {

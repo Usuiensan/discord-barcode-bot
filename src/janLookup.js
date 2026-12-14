@@ -230,21 +230,44 @@ if (digits.length === 8) return digits.slice(0, 4);
 return '';
 }
 
-// Best-effort owner of a maker code from Brave search results for the
-// prefix: a non-shopping page whose title leads with the company name
-// (e.g. "日本製紙クレシア | unico"). Returns '' when nothing plausible.
-export function parseMakerOwnerResults(json) {
+// Owner of a maker code from Brave search results for the prefix. Only
+// explicit evidence counts: a "メーカー: X" / "製造元：X" style label (or
+// a legal company name leading the title) in a result that also shows a
+// JAN starting with the maker code. Product names leading a title are
+// never taken as the owner (that misread e.g. 水槽クリーナースポイト,
+// a product on a wholesaler page, as the owner of 4965534). Candidates
+// are voted across results; returns '' when nothing is backed.
+export function parseMakerOwnerResults(json, makerCode = '') {
 const results = Array.isArray(json?.web?.results)? json.web.results: [];
+const votes = new Map();
+const addVote = (rawName, weight) => {
+const name = String(rawName ?? '')
+.replace(/[（(【].*$/, '')
+.replace(/JAN.*$/i, '')
+.replace(/(です|である)$/, '')
+.trim();
+if (name.length < 2 || name.length > 24) return;
+if (/^(不明|その他|各社|メーカー|ブランド)$/.test(name)) return;
+if (/サーチ|検索|データベース|通販|一覧|公式サイト|コード表|価格表/.test(name)) return;
+if (!/[ぁ-んァ-ヶ一-龥A-Za-z]/.test(name)) return;
+votes.set(name, (votes.get(name) ?? 0) + weight);
+};
 for (const result of results) {
-const url = String(result.url?? '');
-if (/shopping|rakuten|amazon|yodobashi|biccamera/i.test(url)) continue;
-const segment = String(result.title?? '').split(/[|｜]/)[0].trim();
-if (segment.length < 2 || segment.length > 20) continue;
-if (/[\[\]（）()]|商品|通販|一覧|から探す|メーカー名|メーカーコード|登録|台帳|方法|解説|調べる|検索サイト|とは|リスト|コード表|価格表/.test(segment)) continue;
-if (!/^[ァ-ヶー・A-Za-zＡ-Ｚａ-ｚ一-龥＆&株式会社]+$/.test(segment)) continue;
-return segment;
+const title = String(result.title ?? '').replace(/<[^>]+>/g, '');
+const description = String(result.description ?? '').replace(/<[^>]+>/g, '');
+const text = title + ' ' + description;
+if (makerCode && !text.replace(/[\s　]/g, '').includes(makerCode)) continue;
+for (const match of text.matchAll(/(?:メーカー名?|製造販売元|製造元|発売元|販売元|輸入元)\s*[:：]\s*([^\s·・|｜/、。]{2,24})/g)) {
+addVote(match[1], 2);
 }
-return '';
+for (const match of text.matchAll(/(?:製造元|メーカー)は\s*([^\s、。]{2,24}?)(?:です|である)/g)) {
+addVote(match[1], 2);
+}
+const firstSegment = title.split(/[|｜]/)[0].trim();
+if (/(株式会社|有限会社|合同会社|合資会社)$/.test(firstSegment)) addVote(firstSegment, 1);
+}
+const ranked = [...votes.entries()].sort((a, b) => b[1] - a[1]);
+return ranked.length > 0 ? ranked[0][0] : '';
 }
 
 const BRAVE_COOLDOWN_MS = 30 * 60 * 1000;
@@ -278,12 +301,12 @@ throw error;
 export async function fetchMakerOwner(makerCode, token, fetchJsonFn = null) {
 if (!makerCode ||!token) return '';
 const url = new URL('https://api.search.brave.com/res/v1/web/search');
-url.searchParams.set('q', 'メーカーコード ' + makerCode);
+url.searchParams.set('q', '"' + makerCode + '" JAN メーカー');
 url.searchParams.set('country', 'JP');
 url.searchParams.set('search_lang', 'ja');
-url.searchParams.set('count', '8');
+url.searchParams.set('count', '10');
 const json = await fetchBraveSearch(url, token, fetchJsonFn);
-return parseMakerOwnerResults(json);
+return parseMakerOwnerResults(json, makerCode);
 }
 
 // GS1 prefix (first three digits) to the issuing country/region.
