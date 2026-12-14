@@ -1,17 +1,24 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
+import { prepareZXingModule, purgeZXingModule, readBarcodes } from 'zxing-wasm/reader';
 import { decodeTwoRowDiscount, parseJanCode, parseJanCodes } from './janLookup.js';
 
 // Load the reader wasm from the installed package instead of the default
 // CDN URL, so the bot never depends on an external fetch at runtime.
 const wasmBytes = readFileSync(fileURLToPath(import.meta.resolve('zxing-wasm/reader/zxing_reader.wasm')));
-prepareZXingModule({
-  overrides: {
-    wasmBinary: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength)
-  }
-});
+const wasmBinary = wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength);
+prepareZXingModule({ overrides: { wasmBinary } });
+
+// zxing-wasm 3.1.9 leaks state between calls: after decoding a large
+// image, a later uniform image can return the previous barcode. Reset
+// the module for every image and serialize decodes so the reset cannot
+// race another in-flight decode.
+let decodeChain = Promise.resolve();
+function resetReaderModule() {
+  purgeZXingModule();
+  prepareZXingModule({ overrides: { wasmBinary } });
+}
 
 // Only the symbologies the barcode analysis understands. QR / DataMatrix
 // etc. are intentionally excluded so unrelated codes in a photo do not
@@ -95,6 +102,29 @@ async function decodeRects(imageData, rects) {
     }
   }
   return found;
+}
+
+
+// White-on-black (inverted) barcodes: zxing's tryInvert does not rescue
+// 1D symbols in practice, so decode a negated copy explicitly.
+function negateImageData(imageData) {
+  const data = new Uint8ClampedArray(imageData.data.length);
+  let luminanceSum = 0;
+  let samples = 0;
+  for (let i = 0; i < imageData.data.length; i += 4) {
+    data[i] = 255 - imageData.data[i];
+    data[i + 1] = 255 - imageData.data[i + 1];
+    data[i + 2] = 255 - imageData.data[i + 2];
+    data[i + 3] = imageData.data[i + 3];
+    if ((i & 63) === 0) {
+      luminanceSum += 0.299 * imageData.data[i] + 0.587 * imageData.data[i + 1] + 0.114 * imageData.data[i + 2];
+      samples += 1;
+    }
+  }
+  return {
+    imageData: { data, width: imageData.width, height: imageData.height },
+    meanLuminance: samples > 0 ? luminanceSum / samples : 255
+  };
 }
 
 // Barcode-like candidate regions from directional luminance gradients
@@ -314,7 +344,14 @@ function coverageTileRects(width, height) {
 
 // Decode every barcode in one image buffer. Returns [{ text, format }]
 // in reading order (top-to-bottom / left-to-right as scanned).
-export async function decodeBarcodesFromImage(buffer) {
+export function decodeBarcodesFromImage(buffer) {
+  const run = decodeChain.then(() => decodeOneImage(buffer));
+  decodeChain = run.catch(() => {});
+  return run;
+}
+
+async function decodeOneImage(buffer) {
+  resetReaderModule();
   let metadata;
   try {
     metadata = await sharp(buffer, { limitInputPixels: 64_000_000, pages: 1 }).metadata();
@@ -333,6 +370,11 @@ export async function decodeBarcodesFromImage(buffer) {
   const whole = await decodeImageData(base);
   if (whole.length > 0) return whole;
 
+  // Inverted (white-on-black) barcodes, common on dark packaging.
+  const { imageData: negated, meanLuminance } = negateImageData(base);
+  const invertedWhole = await decodeImageData(negated);
+  if (invertedWhole.length > 0) return invertedWhole;
+
   // Edge content (bright package rim, finger, shadow) can defeat
   // whole-frame scanning; inset center crops exclude the edges.
   const inset = await decodeRects(base, [0.9, 0.8].map((fraction) => [
@@ -347,6 +389,10 @@ export async function decodeBarcodesFromImage(buffer) {
   const candidateRects = detectCandidateRects(base);
   const fromCandidates = await decodeRects(base, candidateRects);
   if (fromCandidates.length > 0) return fromCandidates;
+  // Candidate detection is gradient-based, so the same rects cover an
+  // inverted barcode surrounded by clutter.
+  const fromInvertedCandidates = await decodeRects(negated, candidateRects);
+  if (fromInvertedCandidates.length > 0) return fromInvertedCandidates;
 
   // Low-contrast / shaded labels: stretch contrast and sharpen, then
   // retry the whole frame and the top candidate crops.
@@ -368,15 +414,24 @@ export async function decodeBarcodesFromImage(buffer) {
   }
 
   // Last resort: coverage tiles with guaranteed geometric coverage.
-  const tiled = await decodeRects(base, coverageTileRects(base.width, base.height));
+  const tileRects = coverageTileRects(base.width, base.height);
+  const tiled = await decodeRects(base, tileRects);
   if (tiled.length > 0) return tiled;
+  // Dark-dominant frames may hold an inverted barcode the candidate
+  // detector missed; rescan the tiles negated.
+  if (meanLuminance < 110) {
+    const invertedTiled = await decodeRects(negated, tileRects);
+    if (invertedTiled.length > 0) return invertedTiled;
+  }
 
   // Small screenshots: upscale so thin bars survive binarization.
   if (Math.max(metadata.width ?? 0, metadata.height ?? 0) < 1600) {
     try {
       const upscaled = await toImageData(buffer, (pipeline) =>
         pipeline.resize({ width: 2000, height: 2000, fit: 'inside' }));
-      return await decodeImageData(upscaled);
+      const upscaledResults = await decodeImageData(upscaled);
+      if (upscaledResults.length > 0) return upscaledResults;
+      return await decodeImageData(negateImageData(upscaled).imageData);
     } catch {
       return [];
     }

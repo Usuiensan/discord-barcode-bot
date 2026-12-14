@@ -79,6 +79,13 @@ test('webp and rotated images decode too', async () => {
 });
 
 
+
+test('inverted white-on-black barcode decodes, even upside down', async () => {
+  const png = await renderBarcodeImage([{ modules: ean13Modules(JAN), x: 0, y: 24 }]);
+  const inverted = await sharp(png).negate({ alpha: false }).rotate(180).png().toBuffer();
+  assert.deepEqual((await decodeBarcodesFromImage(inverted)).map((c) => c.text), [JAN]);
+});
+
 test('barcode occupying part of a tall photo with edge clutter decodes', async () => {
   // Photo-like frame: text rows on top, bright package rim on the right,
   // dark surface below, barcode label in the middle-lower area.
@@ -170,6 +177,21 @@ test('non-barcode image yields no codes', async () => {
   }).png().toBuffer();
   assert.deepEqual(await decodeBarcodesFromImage(blank), []);
   assert.deepEqual(await decodeBarcodesFromImage(Buffer.from('not an image')), []);
+});
+
+
+test('no stale result leaks into the next image after a large decode', async () => {
+  // zxing-wasm state leak: a uniform image decoded after a large one
+  // used to return the previous barcode.
+  const barcode = await renderBarcodeImage([{ modules: ean13Modules(JAN), x: 0, y: 24 }]);
+  const tall = await sharp({
+    create: { width: 1000, height: 2400, channels: 4, background: '#f0f0f0' }
+  }).composite([{ input: barcode, left: 200, top: 1200 }]).png().toBuffer();
+  assert.deepEqual((await decodeBarcodesFromImage(tall)).map((c) => c.text), [JAN]);
+  const blank = await sharp({
+    create: { width: 400, height: 300, channels: 4, background: '#ffffff' }
+  }).png().toBuffer();
+  assert.deepEqual(await decodeBarcodesFromImage(blank), []);
 });
 
 test('collectImageBarcodeCodes filters attachments and counts unreadable images', async () => {
