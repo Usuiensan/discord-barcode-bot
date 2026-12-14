@@ -30,6 +30,7 @@ import {
   parseJanCodes,
   saveJanCache
 } from './janLookup.js';
+import { collectImageBarcodeCodes, isImageAttachment, mergeBarcodeInputs } from './imageBarcode.js';
 import { buildPrintQueueMessage } from './printQueueFormatter.js';
 
 const client = new Client({
@@ -296,18 +297,45 @@ client.once(Events.ClientReady, (readyClient) => {
   console.log(`Print queue channel: ${config.printQueueChannelId || '(disabled)'}`);
 });
 
+const MAX_CODES_PER_MESSAGE = 10;
+
 client.on(Events.MessageCreate, async (message) => {
   if (message.author?.bot) return;
   if (!barcodeChannelIds.has(message.channelId)) return;
-  const parsedList = parseJanCodes(message.content ?? '');
-  if (parsedList.length === 0) return;
-  if (!parsedList.some((p) => p.checkDigitOk)) {
-    for (const parsed of parsedList) await processBarcodeLookup(message, parsed);
+  const imageAttachments = [...(message.attachments?.values() ?? [])].filter(isImageAttachment);
+  const textParsedList = parseJanCodes(message.content ?? '');
+  if (textParsedList.length === 0 && imageAttachments.length === 0) return;
+  if (imageAttachments.length === 0 && !textParsedList.some((p) => p.checkDigitOk)) {
+    for (const parsed of textParsedList) await processBarcodeLookup(message, parsed);
     return;
   }
   await message.react('🔍').catch(() => {});
   enqueueLookup(async () => {
-    for (const parsed of parsedList) {
+    // Image-only posts work too: decode the barcodes in the attachments
+    // and run them through the same analysis / lookup as typed codes.
+    const { codes: imageCodes } = imageAttachments.length > 0
+      ? await collectImageBarcodeCodes(imageAttachments)
+      : { codes: [] };
+    const parsedList = mergeBarcodeInputs(message.content ?? '', imageCodes);
+    if (parsedList.length === 0) {
+      await message
+        .reply(withSilentFlags({
+          content: '画像からバーコードを読み取れませんでした。バーコード全体が写った画像か、数字を直接送ってください。',
+          allowedMentions: { parse: [] }
+        }))
+        .catch(() => {});
+      await message.react('❌').catch(() => {});
+      return;
+    }
+    if (parsedList.length > MAX_CODES_PER_MESSAGE) {
+      await message
+        .reply(withSilentFlags({
+          content: `バーコードを${parsedList.length}件読み取りました。最初の${MAX_CODES_PER_MESSAGE}件だけ照会します。`,
+          allowedMentions: { parse: [] }
+        }))
+        .catch(() => {});
+    }
+    for (const parsed of parsedList.slice(0, MAX_CODES_PER_MESSAGE)) {
       await processBarcodeLookup(message, parsed);
     }
     await message.react('✅').catch(() => {});
