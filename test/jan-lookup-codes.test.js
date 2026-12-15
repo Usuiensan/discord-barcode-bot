@@ -387,3 +387,19 @@ test('20-digit labels with kind 3 + 000xx decode as percent off (Kyoto Coop form
   assert.equal(decodeInstoreCode('02314501077913000205').finalPrice, 623);
   assert.equal(decodeInstoreCode('02271343082023000308').estimated, true);
 });
+
+test('ISBN that bibliographic sources miss does not fall through to general search', async () => {
+  const { lookupJan } = await import('../src/janLookup.js');
+  const result = await lookupJan('9784000000001', {
+    fetchJsonFn: async (url) => {
+      if (url.includes('api.openbd.jp')) return [null];
+      throw new Error('general search must not run for ISBN: ' + url);
+    },
+    fetchTextFn: async (url) => {
+      assert.ok(url.includes('ndlsearch.ndl.go.jp'));
+      return '<rss><channel><title>9784000000001 - 国立国会図書館サーチ OpenSearch</title></channel></rss>';
+    }
+  });
+  assert.equal(result.name, '書誌情報で特定できませんでした');
+  assert.equal(result.doNotCache, true);
+});

@@ -2442,10 +2442,36 @@ url: ''
 }
 
 // ISBN fallback: the National Diet Library (legal deposit coverage).
+// NDL restricts concurrent requests (no published numeric cap) and asks
+// clients to avoid multiplexed access, so serialize all NDL calls in this
+// process and keep at least 1.5s between request starts.
+let ndlQueue = Promise.resolve();
+let ndlLastStartAt = 0;
+function enqueueNdl(task) {
+  const run = ndlQueue.then(async () => {
+    const waitMs = Math.max(0, ndlLastStartAt + 1500 - Date.now());
+    if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    ndlLastStartAt = Date.now();
+    return task();
+  });
+  ndlQueue = run.catch(() => {});
+  return run;
+}
 export async function fetchNdlIsbnJan(isbn, fetchTextFn = fetchText) {
 const url = 'https://ndlsearch.ndl.go.jp/api/opensearch?isbn=' + isbn + '&cnt=1';
-let xml = await fetchTextFn(url, 25000).catch(() => '');
-if (!xml) xml = await fetchTextFn(url, 25000).catch(() => '');
+let xml = '';
+for (const waitMs of [0, 5000, 15000]) {
+  if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  try {
+    xml = await enqueueNdl(() => fetchTextFn(url, 25000));
+  } catch (error) {
+    // Only back off and retry on rate limiting / timeouts; other errors
+    // will not heal by retrying and just add load.
+    if (!/HTTP 429|timed out|TimeoutError|AbortError/i.test(String(error?.name ?? '') + ' ' + String(error?.message ?? error))) break;
+    xml = '';
+  }
+  if (xml) break;
+}
 const titles = [...String(xml).matchAll(/<title>([^<]+)<\/title>/g)].map((m) => m[1]).filter((t) => !t.includes('国立国会図書館'));
 if (titles.length === 0) return [];
 const priceExclTax = Number.parseInt(xmlTag(xml, 'dcndl:price').replace(/[^0-9]/g, ''), 10);
@@ -2798,6 +2824,25 @@ result = mergeSourceResults(jan, [{ source: 'openBD（書誌情報）', group: '
 if (!result) {
 const ndlHits = await fetchNdlIsbnJan(jan, fetchTextFn).catch(() => []);
 result = mergeSourceResults(jan, [{ source: '国立国会図書館', group: 'official', hits: ndlHits }]);
+}
+if (!result) {
+// ISBNs must not fall through to general product search: a web hit for
+// the digits is usually an unrelated foreign listing.
+return {
+  jan,
+  lookupVersion: 12,
+  name: '書誌情報で特定できませんでした',
+  shortName: '書誌情報で特定できませんでした',
+  maker: '不明',
+  genericName: '',
+  price: null,
+  usedPrice: null,
+  source: 'ISBN書誌検索（openBD・国立国会図書館）',
+  imageUrl: '',
+  url: '',
+  doNotCache: true,
+  foundAt: new Date().toISOString()
+};
 }
 }
 if (!result && jan.length === 14) {
