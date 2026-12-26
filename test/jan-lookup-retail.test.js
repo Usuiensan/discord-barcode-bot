@@ -4,8 +4,11 @@ import {
 extractPageUnitPrice,
 extractSnippetPrice,
 lookupJan,
+mergeSourceResults,
 parseAskulProductHtml,
 parseAskulSearchHtml,
+parseMonotaroProductHtml,
+parseMonotaroSearchHtml,
 parseBraveResults,
 parseCanDoHtml,
 parseOgProductHtml,
@@ -96,7 +99,7 @@ throw new Error('HTTP 404 for test');
 assert.equal(result.source, 'キャンドゥ');
 assert.equal(result.price.median, 110);
 assert.equal(cache[jan].price.median, 110);
-assert.equal(cache[jan].lookupVersion, 12);
+assert.equal(cache[jan].lookupVersion, 13);
 });
 
 test('parseOgProductHtml rejects generic storefront/SPA shell titles like Rakuten Netsuper', () => {
@@ -150,4 +153,60 @@ assert.equal(parseSevenElevenHtml(sej, '042248', 'https://www.sej.co.jp/products
 const fm = `<html><head><meta property="og:title" content="おむすび | 商品情報"></head>
 <body><p>売価 138円</p></body></html>`;
 assert.equal(parseFamimaFfHtml(fm, '0410328', 'https://www.family.co.jp/goods/omusubi/0410328.html')[0].price, 138);
+});
+
+test('askul pack sales unit keeps its price and explicit maker label', () => {
+  const html = `<html><head><title>リップルカップ 12オンス用フタ 1袋（40個入）ファーストレイト - アスクル</title>
+  <meta property="og:image" content="https://example.jp/lid.jpg"></head><body>
+  <p>お申込番号：2926758 メーカー：ファーストレイト ／型番：FR-5315 ／JANコード：4582465653152</p>
+  <p>販売単位：1袋（40個入） ￥334 （税込）</p></body></html>`;
+  const hits = parseAskulProductHtml(html, '4582465653152', 'https://www.askul.co.jp/p/2926758/');
+  assert.equal(hits[0].price, 334);
+  assert.equal(hits[0].brand, 'ファーストレイト');
+  // A different labelled JAN is a different product even if the searched
+  // JAN appears elsewhere on the page.
+  assert.deepEqual(parseAskulProductHtml(html + '<p>4582465653152</p>', '4901681400720', 'https://example.jp/'), []);
+});
+
+test('monotaro search links and product parsing require the JAN label', () => {
+  const search = '<a href="/g/08343841/">a</a><a href="https://www.monotaro.com/p/5726/0747/">b</a><a href="/g/08343841/">dup</a>';
+  assert.deepEqual(parseMonotaroSearchHtml(search), ['g/08343841/', 'p/5726/0747/']);
+  const html = `<html><head><title>TLT-200/OWH エレキギター 1台 Photogenic 【通販モノタロウ】</title>
+  <meta property="og:title" content="TLT-200/OWH エレキギター 1台 Photogenic 【通販モノタロウ】">
+  <meta property="og:image" content="https://example.jp/guitar.jpg"></head><body>
+  <p>3,500円(税別)以上で配送料無料</p>
+  <p>・ブランド：Photogenic・カテゴリ：Electric Guitar ・JANコード：4550623012226 内容量 1台</p>
+  <table><tr><td>76112115</td><td>TLT-200/OWH</td><td>オープン</td><td>￥ 19,980</td><td>￥ 21,978 (税込)</td></tr></table>
+  </body></html>`;
+  const hits = parseMonotaroProductHtml(html, '4550623012226', 'https://www.monotaro.com/g/08343841/');
+  assert.equal(hits[0].name, 'TLT-200/OWH エレキギター 1台 Photogenic');
+  assert.equal(hits[0].price, 21978);
+  assert.equal(hits[0].priceExclTax, 19980);
+  assert.equal(hits[0].taxRate, 10);
+  assert.equal(hits[0].brand, 'Photogenic');
+  assert.deepEqual(parseMonotaroProductHtml(html, '4582465653152', 'https://example.jp/'), []);
+  // Several variant prices: the JAN row cannot be identified, so no price.
+  const variants = html.replace('</table>', '<tr><td>2</td><td>X</td><td>￥ 1,000</td><td>￥ 1,100 (税込)</td></tr></table>');
+  assert.equal(parseMonotaroProductHtml(variants, '4550623012226', 'https://example.jp/')[0].price, null);
+});
+
+test('askul and monotaro outrank yahoo for name and price', () => {
+  const jan = '4582465653152';
+  const result = mergeSourceResults(jan, [
+    { source: 'Yahoo!ショッピング', group: 'mall', hits: [{ name: 'フタ 40個 ヤフー店', price: 500, brand: '', imageUrl: '', url: 'https://example.jp/yahoo' }] },
+    { source: 'イオンネットスーパー', group: 'retail', hits: [{ name: 'フタ イオン', price: 400, brand: '', imageUrl: '', url: 'https://example.jp/aeon' }] },
+    { source: 'アスクル', group: 'retail', hits: [{ name: 'リップルカップ 12オンス用フタ 1袋（40個入）ファーストレイト', price: 334, brand: 'ファーストレイト', imageUrl: 'https://example.jp/lid.jpg', url: 'https://www.askul.co.jp/p/2926758/' }] }
+  ]);
+  assert.equal(result.source, 'アスクル');
+  assert.equal(result.price.median, 334);
+  assert.equal(result.price.source, 'アスクル');
+  assert.equal(result.maker, 'ファーストレイト');
+
+  const monotaroOnly = mergeSourceResults(jan, [
+    { source: 'Yahoo!ショッピング', group: 'mall', hits: [{ name: 'ギター ヤフー店', price: 25000, brand: '', imageUrl: '', url: 'https://example.jp/yahoo' }] },
+    { source: 'モノタロウ', group: 'retail', hits: [{ name: 'TLT-200/OWH エレキギター 1台 Photogenic', price: 21978, priceExclTax: 19980, taxRate: 10, brand: 'Photogenic', imageUrl: '', url: 'https://www.monotaro.com/g/08343841/' }] }
+  ]);
+  assert.equal(monotaroOnly.source, 'モノタロウ');
+  assert.equal(monotaroOnly.price.median, 21978);
+  assert.equal(monotaroOnly.price.taxRate, 10);
 });

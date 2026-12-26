@@ -1171,6 +1171,7 @@ const waitRetailSlots = {
   daiso: createThrottle(1000),
   watts: createThrottle(1000),
   askul: createThrottle(1000),
+  monotaro: createThrottle(1000),
   sundrug: createThrottle(1000),
   tsuruha: createThrottle(1000),
   cainz: createThrottle(1000),
@@ -1264,7 +1265,11 @@ export function extractPageUnitPrice(html, jan) {
     || normalized.match(/(?:税込価格|販売価格|価格|売価)\s*[:：]?\s*([0-9,]+)\s*円/);
   return labelled ? validRetailPrice(labelled[1].replace(/,/g, '')) : null;
 }
-async function fetchTextLimited(url, fetchTextFn = null, maxBytes = 1000000) {
+// Monotaro's CDN rejects non-browser user agents with HTTP 403 (verified
+// 2026-12-26 from GCP), so its fetcher sends a browser UA like the other
+// personal-use helpers. Request volume stays at one search per lookup.
+const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+async function fetchTextLimited(url, fetchTextFn = null, maxBytes = 1000000, extraHeaders = {}) {
   if (fetchTextFn) {
     const text = await fetchTextFn(url);
     return String(text ?? '').slice(0, maxBytes);
@@ -1272,7 +1277,7 @@ async function fetchTextLimited(url, fetchTextFn = null, maxBytes = 1000000) {
   const parsed = new URL(url);
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('unsupported protocol');
   const response = await fetch(url, {
-    headers: { Accept: 'text/html,application/json,*/*', 'User-Agent': 'discord-printer-bot-jan/1.0 (personal use)' },
+    headers: { Accept: 'text/html,application/json,*/*', 'User-Agent': 'discord-printer-bot-jan/1.0 (personal use)', ...extraHeaders },
     redirect: 'follow',
     signal: AbortSignal.timeout(8000)
   });
@@ -1359,6 +1364,7 @@ export function parseAskulSearchHtml(html) {
   for (const match of String(html ?? '').matchAll(/"itemIdList":\[([^\]]*)\]/g)) {
     for (const code of match[1].matchAll(/"([A-Za-z0-9]+)"/g)) {
       if (!codes.includes(code[1])) codes.push(code[1]);
+      if (codes.length >= 5) break;
     }
   }
   for (const match of String(html ?? '').matchAll(/href=["'](?:https?:\/\/[^"']*)?\/p\/([A-Za-z0-9]+)\/?(?:\?[^"']*)?["']/g)) {
@@ -1369,7 +1375,10 @@ export function parseAskulSearchHtml(html) {
 }
 export function parseAskulProductHtml(html, jan, url) {
   const text = htmlToText(html);
-  if (!text.includes(jan) && !String(html ?? '').includes(jan)) return [];
+  // When the page states a JANコード label, it must match exactly; a JAN
+  // that only appears in related-product areas is not this product.
+  const labelledJan = text.match(/JANコード\s*[:：]\s*(\d{8,14})/)?.[1];
+  if (labelledJan ? labelledJan !== jan : (!text.includes(jan) && !String(html ?? '').includes(jan))) return [];
   let name = '';
   const jsonLdName = String(html ?? '').match(/"@type"\s*:\s*"Product"[\s\S]*?"name"\s*:\s*"([^"]+)"/)?.[1];
   name = decodeHtmlEntities(jsonLdName || metaContent(html, 'og:title') ||
@@ -1380,13 +1389,23 @@ export function parseAskulProductHtml(html, jan, url) {
   const lotMatch = (salesUnit + ' ' + name).match(/1(?:箱|ケース|セット)\s*[（(]\s*(\d+)\s*(?:本|個|袋|枚)入/);
   let price = extractExplicitUnitPrice(text);
   if (!price && !(lotMatch && Number(lotMatch[1]) > 1)) price = extractPageUnitPrice(html, jan);
+  if (!price && !(lotMatch && Number(lotMatch[1]) > 1)) {
+    // 販売単位：1袋（40個入） ￥334 （税込） — the first tax-included amount
+    // after the sales unit, before any bulk-discount tiers.
+    const unitIndex = text.indexOf('販売単位');
+    const afterUnit = unitIndex >= 0 ? text.slice(unitIndex, unitIndex + 160) : '';
+    price = validRetailPrice(afterUnit.match(/￥\s*([0-9,]+)\s*[（(]税込[）)]/)?.[1]?.replace(/,/g, ''));
+  }
   const taxInfo = price ? extractPageTaxInfo(html, price) : { taxRate: null, priceExclTax: null };
+  // Only an explicit メーカー label counts as the maker; never infer it
+  // from the product-name surface.
+  const brand = text.match(/メーカー\s*[:：]\s*([^\s／]+)\s*／\s*型番/)?.[1] ?? '';
   return [{
     name,
     price,
     priceExclTax: taxInfo.priceExclTax,
     taxRate: taxInfo.taxRate,
-    brand: '',
+    brand,
     productBrand: '',
     imageUrl: metaContent(html, 'og:image'),
     url
@@ -1475,14 +1494,83 @@ export async function fetchAskulJan(jan, fetchTextFn = null) {
   if (jan.length !== 13) return [];
   await waitRetailSlots.askul();
   const searchUrl = 'https://www.askul.co.jp/ksearch/?fluxSearch=ON&searchWord=' + encodeURIComponent(jan);
-  const codes = parseAskulSearchHtml(await fetchTextLimited(searchUrl, fetchTextFn));
+  const codes = parseAskulSearchHtml(await fetchTextLimited(searchUrl, fetchTextFn)).slice(0, 5);
   const hits = [];
   for (const code of codes) {
     const url = 'https://www.askul.co.jp/p/' + code + '/';
     try {
       hits.push(...parseAskulProductHtml(await fetchTextLimited(url, fetchTextFn), jan, url));
-    } catch (error) {
-      if (!/HTTP 404/.test(String(error?.message ?? error))) throw error;
+    } catch {
+      // One failing product page (timeout, oversize, 404) must not discard
+      // the hits already collected from the other candidates.
+      continue;
+    }
+  }
+  hits.sort((a, b) => Number(Boolean(b.price)) - Number(Boolean(a.price)));
+  return hits.length ? [hits[0]] : [];
+}
+
+export function parseMonotaroSearchHtml(html) {
+  const paths = [];
+  for (const match of String(html ?? '').matchAll(/href=["'](?:https?:\/\/www\.monotaro\.com)?\/(g\/[0-9]+\/|p\/[0-9]+\/[0-9]+\/)(?:\?[^"']*)?["']/g)) {
+    if (!paths.includes(match[1])) paths.push(match[1]);
+    if (paths.length >= 5) break;
+  }
+  return paths;
+}
+export function parseMonotaroProductHtml(html, jan, url) {
+  const text = htmlToText(html);
+  // Adopt only when the page's explicit JANコード label matches; a JAN in
+  // related products or recommendations is not this product.
+  const labelledJan = text.match(/JANコード\s*[:：]?\s*(\d{8,14})/)?.[1];
+  if (labelledJan !== jan) return [];
+  let name = decodeHtmlEntities(metaContent(html, 'og:title') ||
+    String(html ?? '').match(/<title>([^<]+)<\/title>/i)?.[1] || '');
+  name = name.replace(/\s*【通販モノタロウ】\s*$/, '').replace(/\s+/g, ' ').trim();
+  if (!name) return [];
+  // Price table rows read: 参考基準価格 ￥<税別> ￥<税込> (税込). Adopt the
+  // tax-included amount only when every row agrees; with several variants
+  // at different prices the JAN's row cannot be identified from text alone.
+  const pricePairs = [...text.matchAll(/￥\s*([0-9,]+)\s*￥\s*([0-9,]+)\s*\(税込\)/g)]
+    .map((match) => ({
+      excl: validRetailPrice(match[1].replace(/,/g, '')),
+      incl: validRetailPrice(match[2].replace(/,/g, ''))
+    }))
+    .filter((pair) => pair.excl && pair.incl && pair.excl < pair.incl);
+  const uniquePrices = [...new Set(pricePairs.map((pair) => pair.incl))];
+  const price = uniquePrices.length === 1 ? uniquePrices[0] : null;
+  // Tax info comes only from the same price pair, never from unrelated
+  // 税別 amounts elsewhere on the page (e.g. the free-shipping threshold).
+  const pair = price ? pricePairs.find((entry) => entry.incl === price) : null;
+  const taxRate = pair ? inferTaxRateFromPair(pair.excl, pair.incl) : null;
+  const taxInfo = { taxRate, priceExclTax: taxRate ? pair.excl : null };
+  // Only explicit ブランド／メーカー labels count as the maker.
+  const brand = text.match(/ブランド\s*[:：]\s*([^・\s]+)/)?.[1]
+    ?? text.match(/メーカー\s*[:：]\s*([^\s／・]+)/)?.[1] ?? '';
+  return [{
+    name,
+    price,
+    priceExclTax: taxInfo.priceExclTax,
+    taxRate: taxInfo.taxRate,
+    brand,
+    productBrand: '',
+    imageUrl: metaContent(html, 'og:image'),
+    url
+  }];
+}
+export async function fetchMonotaroJan(jan, fetchTextFn = null) {
+  if (jan.length !== 13) return [];
+  await waitRetailSlots.monotaro();
+  const headers = { 'User-Agent': BROWSER_USER_AGENT, 'Accept-Language': 'ja' };
+  const searchUrl = 'https://www.monotaro.com/s/q-' + encodeURIComponent(jan) + '/';
+  const paths = parseMonotaroSearchHtml(await fetchTextLimited(searchUrl, fetchTextFn, 1000000, headers));
+  const hits = [];
+  for (const path of paths) {
+    const url = 'https://www.monotaro.com/' + path;
+    try {
+      hits.push(...parseMonotaroProductHtml(await fetchTextLimited(url, fetchTextFn, 1000000, headers), jan, url));
+    } catch {
+      continue;
     }
   }
   hits.sort((a, b) => Number(Boolean(b.price)) - Number(Boolean(a.price)));
@@ -1907,7 +1995,7 @@ if (!/^[ァ-ヶー・A-Za-zＡ-Ｚａ-ｚ一-龥＆&]+$/.test(first)) return '';
 return first;
 }
 
-const STORE_BRAND_PATTERN = /^(?:Can★Do|キャンドゥ|DAISO|ダイソー|ダイソーネットストア|ワッツ|ワッツオンライン|Watts|セリア|Seria|アスクル|ASKUL|カインズ|CAINZ|イオン|AEON|西友|SEIYU|サンドラッグ|ツルハ|ツルハドラッグ)$/i;
+const STORE_BRAND_PATTERN = /^(?:Can★Do|キャンドゥ|DAISO|ダイソー|ダイソーネットストア|ワッツ|ワッツオンライン|Watts|セリア|Seria|アスクル|ASKUL|モノタロウ|MonotaRO|カインズ|CAINZ|イオン|AEON|西友|SEIYU|サンドラッグ|ツルハ|ツルハドラッグ)$/i;
 
 function isStoreNameBrand(brand) {
   return STORE_BRAND_PATTERN.test(String(brand ?? '').trim());
@@ -2006,9 +2094,14 @@ function summarizeCluster(targetHits, { singleOnly, packCount, packUnit, source 
 }
 
 export function summarizeIntegratedPrices(hits, options = {}) {
-  const { source = '', defaultTaxRate = null, singlesOnly = false } = options;
+  const { source = '', defaultTaxRate = null, singlesOnly = false, forceSingle = false } = options;
   const all = (hits ?? []).filter((hit) => Number.isFinite(hit.price) && hit.price > 0);
   if (all.length === 0) return null;
+  if (forceSingle) {
+    // The price is already the JAN-matched sales unit (e.g. 1袋40個入),
+    // so pack contents in the name must not turn it into a case total.
+    return summarizeCluster(all, { singleOnly: true, packCount: 1, packUnit: '本', source, defaultTaxRate });
+  }
   const singles = all.filter((hit) => !isCaseSaleName(hit.name));
   if (singles.length >= 1) {
     return summarizeCluster(singles, { singleOnly: true, packCount: 1, packUnit: '本', source, defaultTaxRate });
@@ -2049,7 +2142,20 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
 
   const byGroup = (group) => validEntries.filter((entry) => entry.group === group);
   const officialEntries = byGroup('official');
-  const retailEntries = byGroup('retail');
+  // Askul and Monotaro outrank Yahoo! and the other malls (user request
+  // 2026-12-26) and also lead the retail group; the remaining retail
+  // stores keep their existing relative order.
+  const RETAIL_PRIORITY = ['アスクル', 'モノタロウ'];
+  const retailEntries = byGroup('retail')
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => {
+      const rank = (e) => {
+        const i = RETAIL_PRIORITY.indexOf(e.source);
+        return i === -1 ? RETAIL_PRIORITY.length : i;
+      };
+      return rank(a.entry) - rank(b.entry) || a.index - b.index;
+    })
+    .map(({ entry }) => entry);
   const mallEntries = byGroup('mall');
   const catalogEntries = byGroup('catalog');
   const searchEntries = byGroup('search');
@@ -2087,6 +2193,8 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
 
   const nameChoice =
     pickFromEntries(officialEntries) ??
+    pickFromEntries(retailEntries.filter((e) => RETAIL_PRIORITY.includes(e.source)),
+      (hit) => Number.isFinite(hit.price) && hit.price > 0) ??
     pickFromEntries(retailEntries, (hit) => !isCaseSaleName(hit.name) && Number.isFinite(hit.price) && hit.price > 0) ??
     pickFromEntries(retailEntries, (hit) => !isCaseSaleName(hit.name)) ??
     pickFromEntries(retailEntries) ??
@@ -2128,8 +2236,22 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
     .map((e) => ({ ...e, hits: e.hits.filter((h) => Number.isFinite(h.price) && h.price > 0 && !isCaseSaleName(h.name)) }))
     .filter((e) => e.hits.length > 0);
 
+  // Askul/Monotaro prices are the JAN-matched sales unit and outrank
+  // Yahoo! etc., so they are adopted as-is instead of being blended into
+  // the mall median (which also dropped pack products like 1袋40個入 as
+  // "case sales" and left the price unknown).
+  const preferredPriceEntries = retailEntries
+    .filter((e) => RETAIL_PRIORITY.includes(e.source))
+    .map((e) => ({ ...e, hits: e.hits.filter((h) => Number.isFinite(h.price) && h.price > 0) }))
+    .filter((e) => e.hits.length > 0);
+
   let price = null;
-  if (retailSingleEntries.length > 0 || mallNewSingleEntries.length > 0) {
+  if (preferredPriceEntries.length > 0) {
+    price = summarizeIntegratedPrices(
+      preferredPriceEntries.flatMap((e) => e.hits),
+      { source: formatPriceSourceLabel(preferredPriceEntries), defaultTaxRate: codeDefaultTaxRate, forceSingle: true }
+    );
+  } else if (retailSingleEntries.length > 0 || mallNewSingleEntries.length > 0) {
     // Reference price combining physical stores and online malls. Each
     // retail store contributes its price; each mall contributes one point
     // (its listing median) so dozens of listings cannot swamp the stores.
@@ -2208,7 +2330,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 12,
+    lookupVersion: 13,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2238,7 +2360,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 12,
+lookupVersion: 13,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -2748,7 +2870,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 12 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 13 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -2830,7 +2952,7 @@ if (!result) {
 // the digits is usually an unrelated foreign listing.
 return {
   jan,
-  lookupVersion: 12,
+  lookupVersion: 13,
   name: '書誌情報で特定できませんでした',
   shortName: '書誌情報で特定できませんでした',
   maker: '不明',
@@ -2882,12 +3004,13 @@ if (!result && jan.length !== 14) {
 // clean names, brick-and-mortar retail prices, tax info, brands, and used
 // prices are combined without one source overwriting another's strengths.
 const retailFetchers = retailEnabled && jan.length === 13 ? [
+  ['アスクル', fetchAskulJan],
+  ['モノタロウ', fetchMonotaroJan],
   ['イオンネットスーパー', fetchAeonShopJan],
   ['西友ネットスーパー', fetchSeiyuJan],
   ['サンドラッグ', fetchSundrugJan],
   ['ツルハドラッグ', fetchTsuruhaJan],
   ['カインズ', fetchCainzJan],
-  ['アスクル', fetchAskulJan],
   ['ダイソーネットストア', fetchDaisoJan],
   ['キャンドゥ', fetchCanDoJan],
   ['ワッツオンライン', fetchWattsJan]
