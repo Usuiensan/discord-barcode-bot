@@ -32,6 +32,10 @@ const candoHtml = `<html><head>
 test('set total is never adopted as the unit price', () => {
 assert.equal(extractSnippetPrice('1セット12個入（&yen;110 / 1個） &yen;1,320(税込)'), 110);
 assert.equal(extractSnippetPrice('1セット12個入 ¥1,320(税込)'), null);
+// Decimal per-piece amounts are not yen prices: never 19, 20, or the 55 tail.
+assert.equal(extractSnippetPrice('1個あたり ￥19.55 （税込）'), null);
+assert.equal(extractSnippetPrice('価格 19.55円'), null);
+assert.equal(extractSnippetPrice('￥782.00 （税込）'), 782);
 assert.equal(extractPageUnitPrice(candoHtml, '4959512504970'), 110);
 const hits = parseBraveResults({ web: { results: [{
 title: 'カットガーゼＳ　１０Ｐ | Can★Do',
@@ -101,7 +105,7 @@ throw new Error('HTTP 404 for test');
 assert.equal(result.source, 'キャンドゥ');
 assert.equal(result.price.median, 110);
 assert.equal(cache[jan].price.median, 110);
-assert.equal(cache[jan].lookupVersion, 14);
+assert.equal(cache[jan].lookupVersion, 15);
 });
 
 test('parseOgProductHtml rejects generic storefront/SPA shell titles like Rakuten Netsuper', () => {

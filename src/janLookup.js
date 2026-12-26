@@ -1206,7 +1206,9 @@ return parseYahooHits(json, jan, jan.startsWith('491'));
 // that only shows a set total yields no price.
 function validRetailPrice(value) {
   const price = Number(value);
-  return Number.isFinite(price) && price >= 10 && price <= 1000000 ? Math.round(price) : null;
+  // A decimal amount (￥19.55 per piece) is not a yen price: rounding it
+  // to 20 invents one. Only whole-yen amounts count (782.00 is fine).
+  return Number.isInteger(price) && price >= 10 && price <= 1000000 ? price : null;
 }
 export function extractExplicitUnitPrice(text) {
   const normalized = String(text ?? '').replace(/&yen;/g, '¥').normalize('NFKC').replace(/,/g, '');
@@ -1230,7 +1232,9 @@ export function extractSnippetPrice(text) {
   // Set/lot context without an explicit per-unit price: the visible
   // amount is the lot total, not the JAN item's price.
   if (/1セット\s*\d+\s*(?:個|本|袋|枚)入|セット価格|ケース販売|まとめ買い/.test(normalized)) return null;
-  const match = normalized.match(/([0-9][0-9,]*)\s*円/) || normalized.match(/[¥￥]\s*([0-9][0-9,]*)/);
+  // Capture decimals whole so 19.55円 is rejected as a decimal amount
+  // instead of matching its 55円 tail.
+  const match = normalized.match(/([0-9][0-9,]*(?:\.[0-9]+)?)\s*円/) || normalized.match(/[¥￥]\s*([0-9][0-9,]*(?:\.[0-9]+)?)/);
   return match ? validRetailPrice(match[1].replace(/,/g, '')) : null;
 }
 function decodeHtmlEntities(text) {
@@ -2348,7 +2352,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 14,
+    lookupVersion: 15,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2378,7 +2382,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 14,
+lookupVersion: 15,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -2901,7 +2905,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 14 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 15 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -2983,7 +2987,7 @@ if (!result) {
 // the digits is usually an unrelated foreign listing.
 return {
   jan,
-  lookupVersion: 14,
+  lookupVersion: 15,
   name: '書誌情報で特定できませんでした',
   shortName: '書誌情報で特定できませんでした',
   maker: '不明',
