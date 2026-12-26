@@ -24,8 +24,10 @@ import {
   formatJanReply,
   gs1Country,
   inspectCheckDigit,
+  isIdentifiedResult,
   loadJanCache,
   lookupJan,
+  lookupReactionEmoji,
   makerCodeOf,
   parseJanCodes,
   saveJanCache
@@ -182,7 +184,7 @@ async function processBarcodeLookup(message, parsed) {
       .setDescription('末尾の数字が計算と一致しません。数字を確認してください。' + (info.cls.detail ? '\n' + info.cls.detail : ''))
       .addFields(info.fields);
     await message.reply(withSilentFlags({ embeds: [embed], allowedMentions: { parse: [] } })).catch(() => {});
-    return;
+    return false;
   }
 
   const cache = await ensureJanCache();
@@ -236,7 +238,7 @@ async function processBarcodeLookup(message, parsed) {
         : finalInfo.cls.detail;
     if (detail) embed.setDescription(detail);
     await message.reply(withSilentFlags({ embeds: [embed], components, allowedMentions: { parse: [] } })).catch(() => {});
-    return;
+    return false;
   }
 
   const data = buildJanEmbedData(result, makerInfo);
@@ -258,6 +260,9 @@ async function processBarcodeLookup(message, parsed) {
     .catch(async () => {
       await message.reply(withSilentFlags({ content: formatJanReply(result), allowedMentions: { parse: [] } })).catch(() => {});
     });
+  // Price unknown still counts as identified; only a missing product
+  // (including the ISBN not-found notice) is a failure.
+  return isIdentifiedResult(result);
 }
 
 async function handlePrintButton(interaction) {
@@ -308,7 +313,9 @@ client.on(Events.MessageCreate, async (message) => {
   const textParsedList = parseJanCodes(message.content ?? '');
   if (textParsedList.length === 0 && imageAttachments.length === 0) return;
   if (imageAttachments.length === 0 && !textParsedList.some((p) => p.checkDigitOk)) {
-    for (const parsed of textParsedList) await processBarcodeLookup(message, parsed);
+    const identified = [];
+    for (const parsed of textParsedList) identified.push(await processBarcodeLookup(message, parsed));
+    await message.react(lookupReactionEmoji(identified)).catch(() => {});
     return;
   }
   await message.react('🔍').catch(() => {});
@@ -337,10 +344,11 @@ client.on(Events.MessageCreate, async (message) => {
         }))
         .catch(() => {});
     }
+    const identified = [];
     for (const parsed of parsedList.slice(0, MAX_CODES_PER_MESSAGE)) {
-      await processBarcodeLookup(message, parsed);
+      identified.push(await processBarcodeLookup(message, parsed));
     }
-    await message.react('✅').catch(() => {});
+    await message.react(lookupReactionEmoji(identified)).catch(() => {});
   });
 });
 

@@ -1210,11 +1210,12 @@ function validRetailPrice(value) {
 }
 export function extractExplicitUnitPrice(text) {
   const normalized = String(text ?? '').replace(/&yen;/g, '¥').normalize('NFKC').replace(/,/g, '');
+  // Capture decimals too: truncating ￥19.55 to 19 invents a price.
   const patterns = [
-    /(?:¥|￥)\s*(\d+)\s*\/\s*1\s*(?:個|本|袋|枚|箱|パック|セット)?/,
-    /(\d+)\s*円\s*\/\s*1?\s*(?:個|本|袋|枚|箱|パック)/,
-    /1\s*(?:個|本|袋|枚|箱|パック)あたり\s*(?:¥|￥)?\s*(\d+)\s*円?/,
-    /単価\s*[:：]?\s*(?:¥|￥)?\s*(\d+)\s*円?/
+    /(?:¥|￥)\s*(\d+(?:\.\d+)?)\s*\/\s*1\s*(?:個|本|袋|枚|箱|パック|セット)?/,
+    /(\d+(?:\.\d+)?)\s*円\s*\/\s*1?\s*(?:個|本|袋|枚|箱|パック)/,
+    /1\s*(?:個|本|袋|枚|箱|パック)あたり\s*(?:¥|￥)?\s*(\d+(?:\.\d+)?)\s*円?/,
+    /単価\s*[:：]?\s*(?:¥|￥)?\s*(\d+(?:\.\d+)?)\s*円?/
   ];
   for (const pattern of patterns) {
     const price = validRetailPrice(normalized.match(pattern)?.[1]);
@@ -1387,14 +1388,31 @@ export function parseAskulProductHtml(html, jan, url) {
   if (!name) return [];
   const salesUnit = text.match(/販売単位\s*[:：]?\s*([^\s]+(?:（[^）]+）)?)/)?.[1] ?? '';
   const lotMatch = (salesUnit + ' ' + name).match(/1(?:箱|ケース|セット)\s*[（(]\s*(\d+)\s*(?:本|個|袋|枚)入/);
-  let price = extractExplicitUnitPrice(text);
-  if (!price && !(lotMatch && Number(lotMatch[1]) > 1)) price = extractPageUnitPrice(html, jan);
-  if (!price && !(lotMatch && Number(lotMatch[1]) > 1)) {
-    // 販売単位：1袋（40個入） ￥334 （税込） — the first tax-included amount
-    // after the sales unit, before any bulk-discount tiers.
-    const unitIndex = text.indexOf('販売単位');
-    const afterUnit = unitIndex >= 0 ? text.slice(unitIndex, unitIndex + 160) : '';
-    price = validRetailPrice(afterUnit.match(/￥\s*([0-9,]+)\s*[（(]税込[）)]/)?.[1]?.replace(/,/g, ''));
+  let price = null;
+  if (lotMatch && Number(lotMatch[1]) > 1) {
+    // The JAN item is sold here only as a box/set lot: only an explicit
+    // per-item price counts, never the lot total.
+    price = extractExplicitUnitPrice(text);
+  } else {
+    // The sales unit itself is the JAN item (e.g. 1袋（40個入）), so its
+    // total is the price. The page's 1個あたり amount is per piece inside
+    // the pack and must not win (￥19.55/個 vs ￥782/袋).
+    // Spec table: 販売単位 1袋（40個入） サイズ 12oz 価格 ￥782（税込）
+    // (希望小売価格 earlier on the page must not match, hence the
+    // 販売単位 anchor with no ￥ in between.)
+    price = validRetailPrice(
+      text.match(/販売単位[^￥]{0,80}?価格\s*￥\s*([0-9,]+)\s*[（(]税込[）)]/)?.[1]?.replace(/,/g, ''));
+    if (!price) {
+      price = validRetailPrice(
+        String(html ?? '').match(/"@type"\s*:\s*"Product"[\s\S]*?"price"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?/)?.[1]);
+    }
+    if (!price) {
+      // 販売単位：1袋（40個入） ￥334 （税込） — the first tax-included
+      // amount after the sales unit, before any bulk-discount tiers.
+      const unitIndex = text.indexOf('販売単位');
+      const afterUnit = unitIndex >= 0 ? text.slice(unitIndex, unitIndex + 160) : '';
+      price = validRetailPrice(afterUnit.match(/￥\s*([0-9,]+)\s*[（(]税込[）)]/)?.[1]?.replace(/,/g, ''));
+    }
   }
   const taxInfo = price ? extractPageTaxInfo(html, price) : { taxRate: null, priceExclTax: null };
   // Only an explicit メーカー label counts as the maker; never infer it
@@ -2330,7 +2348,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 13,
+    lookupVersion: 14,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2360,7 +2378,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 13,
+lookupVersion: 14,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -2372,6 +2390,19 @@ imageUrl: representative.imageUrl || hits.find((hit) => hit.imageUrl)?.imageUrl 
 url: representative.url || '',
 foundAt: new Date().toISOString()
 };
+}
+
+// A lookup counts as identified when a product was found, even if its
+// price is unknown. Only a missing result (or the ISBN not-found notice)
+// is an identification failure.
+export function isIdentifiedResult(result) {
+  return Boolean(result?.name) && result.name !== '書誌情報で特定できませんでした';
+}
+
+// ✅ when every code in the message was identified, ❌ when any failed
+// (user request 2026-12-26).
+export function lookupReactionEmoji(identifiedFlags) {
+  return identifiedFlags.length > 0 && identifiedFlags.every(Boolean) ? '✅' : '❌';
 }
 
 export async function loadJanCache(cachePath) {
@@ -2870,7 +2901,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 13 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 14 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -2952,7 +2983,7 @@ if (!result) {
 // the digits is usually an unrelated foreign listing.
 return {
   jan,
-  lookupVersion: 13,
+  lookupVersion: 14,
   name: '書誌情報で特定できませんでした',
   shortName: '書誌情報で特定できませんでした',
   maker: '不明',

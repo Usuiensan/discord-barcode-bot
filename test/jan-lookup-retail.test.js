@@ -3,7 +3,9 @@ import test from 'node:test';
 import {
 extractPageUnitPrice,
 extractSnippetPrice,
+isIdentifiedResult,
 lookupJan,
+lookupReactionEmoji,
 mergeSourceResults,
 parseAskulProductHtml,
 parseAskulSearchHtml,
@@ -99,7 +101,7 @@ throw new Error('HTTP 404 for test');
 assert.equal(result.source, 'キャンドゥ');
 assert.equal(result.price.median, 110);
 assert.equal(cache[jan].price.median, 110);
-assert.equal(cache[jan].lookupVersion, 13);
+assert.equal(cache[jan].lookupVersion, 14);
 });
 
 test('parseOgProductHtml rejects generic storefront/SPA shell titles like Rakuten Netsuper', () => {
@@ -209,4 +211,38 @@ test('askul and monotaro outrank yahoo for name and price', () => {
   assert.equal(monotaroOnly.source, 'モノタロウ');
   assert.equal(monotaroOnly.price.median, 21978);
   assert.equal(monotaroOnly.price.taxRate, 10);
+});
+
+test('askul pack price is the sales-unit total, not the per-piece amount', () => {
+  // Real page shape (2026-12-26): per-piece ￥19.55 must not become 19円,
+  // and 希望小売価格 must not win over the spec-table 価格.
+  const html = `<html><head><title>リップルカップ ブラック 12オンス 1袋（40個入）ファーストレイト 紙コップ - アスクル</title>
+  <script type="application/ld+json">{"@type":"Product","name":"リップルカップ ブラック 12オンス 1袋（40個入）ファーストレイト 紙コップ","offers":{"price":"782"}}</script>
+  </head><body>
+  <p>￥782 （税込） ／￥711（税抜き） 1個あたり ￥19.55 （税込） 希望小売価格 オープン価格</p>
+  <p>販売単位：1袋（40個入） ￥19.55×40個 ￥782 （税込） ￥18.69×200個 ￥3,738 （税込）</p>
+  <p>お申込番号：2926749 メーカー：ファーストレイト ／型番：FR-5313 ／JANコード：4582465653138</p>
+  <p>販売単位 1袋（40個入） サイズ 12oz 価格 ￥782（税込） ／￥711（税抜き）</p>
+  </body></html>`;
+  const hits = parseAskulProductHtml(html, '4582465653138', 'https://www.askul.co.jp/p/2926749/');
+  assert.equal(hits[0].price, 782);
+  assert.equal(hits[0].brand, 'ファーストレイト');
+  // Askul price outranks a Yahoo case-price listing for the same JAN.
+  const result = mergeSourceResults('4582465653138', [
+    { source: 'Yahoo!ショッピング', group: 'mall', hits: [{ name: 'リップルカップ ブラック 12オンス 1袋（40個入）', price: 7514, brand: '', imageUrl: '', url: 'https://example.jp/yahoo' }] },
+    { source: 'アスクル', group: 'retail', hits }
+  ]);
+  assert.equal(result.price.median, 782);
+  assert.equal(result.price.source, 'アスクル');
+});
+
+test('lookup reaction is ✅ only when every code was identified', () => {
+  assert.equal(lookupReactionEmoji([true]), '✅');
+  assert.equal(lookupReactionEmoji([true, true]), '✅');
+  assert.equal(lookupReactionEmoji([false]), '❌');
+  assert.equal(lookupReactionEmoji([true, false]), '❌');
+  // Price unknown but product identified still counts as success.
+  assert.equal(isIdentifiedResult({ name: '商品', price: null }), true);
+  assert.equal(isIdentifiedResult(null), false);
+  assert.equal(isIdentifiedResult({ name: '書誌情報で特定できませんでした', price: null }), false);
 });
