@@ -188,7 +188,7 @@ const isYenOff = kindCode === '20';
 const isNewPrice = kindCode === '00';
 if (!isPercent && !isYenOff && !isNewPrice) return null;
 if (isPercent && value > 99) return null;
-const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const basePrice = embeddedBasePrice(baseJan);
 const finalPrice = isNewPrice
   ? value
   : basePrice
@@ -540,9 +540,11 @@ return { ok: wholeOk && baseOk, expected: wholeOk ? null : expected };
 }
 if (code.length === 22) {
 if (isJanPlusDiscount22(code)) return { ok: true, expected: null };
+// Unknown 22-digit format: the GS1 check digit can still be correct;
+// do not report it as a check-digit mismatch.
 const wholeOk = isValidGs1CheckDigit(code);
 const expected = gs1CheckDigit(code.slice(0, -1));
-return { ok: false, expected: wholeOk ? null : expected };
+return { ok: wholeOk, expected: wholeOk ? null : expected };
 }
 if (isDiscountCode8(code)) return { ok: true, expected: null };
 if (code.length === 24 && code.startsWith('27')) {
@@ -649,6 +651,17 @@ if (!price) return null;
 return { classification: 'C' + code.slice(3, 7), price };
 }
 
+// Embedded NON-PLU price (digits 9-12) of an in-store base code. S-company
+// and FamilyMart FF codes are also in-store classified, but those digits
+// are vendor/deadline/item fields there, not a price, so never read them.
+export function embeddedBasePrice(baseJan) {
+const base = String(baseJan ?? '');
+if (base.length !== 13) return null;
+if (!classifyJanCode(base).kind.includes('インストア')) return null;
+if (decodeSCompanyCode(base) || decodeFamimaFfCode(base)) return null;
+return Number(base.slice(8, 12)) || null;
+}
+
 export function decodeInstoreCode(jan) {
 const code = String(jan ?? '');
 if (isSeiyuCvpCode(code)) return null;
@@ -682,13 +695,13 @@ if (!isValidJanCheckDigit(baseJan)) return null;
 const kindDigit = code[2];
 const value = Number(code.slice(4, code.length - 14));
 const baseKind = classifyJanCode(baseJan).kind;
-const basePrice = baseKind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const basePrice = embeddedBasePrice(baseJan);
 const discountKind = kindDigit === '1' ? '値引' : kindDigit === '2' ? '割引' : kindDigit === '3' ? '価格変更' : null;
 if (!discountKind || !value) return null;
 let finalPrice = null;
 if (kindDigit === '3') finalPrice = value;
 else if (basePrice) {
-if (kindDigit === '2') finalPrice = Math.round(basePrice * (100 - value) / 100);
+if (kindDigit === '2' && value < 100) finalPrice = Math.round(basePrice * (100 - value) / 100);
 else if (kindDigit === '1') finalPrice = Math.max(basePrice - value, 0);
 }
 return {
@@ -711,7 +724,7 @@ const kind = code[2];
 const value = Number(code.slice(3, 8));
 const isNewPrice = kind === '3';
 const isPercent = kind === '1' || kind === '2';
-const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const basePrice = embeddedBasePrice(baseJan);
 return {
 isDiscountLabel: true,
 discountKind: isNewPrice ? '売価変更' : '割引',
@@ -720,13 +733,13 @@ baseJan,
 basePrice,
 discountRate: isPercent ? value : null,
 newPrice: isNewPrice ? value : null,
-finalPrice: isNewPrice ? value : (basePrice ? Math.round(basePrice * (100 - value) / 100) : null)
+finalPrice: isNewPrice ? value : (basePrice && value < 100 ? Math.round(basePrice * (100 - value) / 100) : null)
 };
 }
 if (code.startsWith('40') && isValidJanCheckDigit(code.slice(2, 15))) {
 const baseJan = code.slice(2, 15);
 const value = Number(code.slice(16, 21));
-const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const basePrice = embeddedBasePrice(baseJan);
 return {
 isDiscountLabel: true,
 discountKind: '割引',
@@ -734,7 +747,7 @@ estimated: false,
 baseJan,
 basePrice,
 discountRate: value,
-finalPrice: basePrice ? Math.round(basePrice * (100 - value) / 100) : null
+finalPrice: basePrice && value < 100 ? Math.round(basePrice * (100 - value) / 100) : null
 };
 }
 const baseJan = code.slice(0, 13);
@@ -743,7 +756,7 @@ const value = Number(code.slice(15, 21));
 const isPercent = kind === '03' || kind === '83';
 const isYenOff = kind === '02';
 const isNewPrice = kind === '01' || kind === '81';
-const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const basePrice = embeddedBasePrice(baseJan);
 return {
 isDiscountLabel: true,
 discountKind: isPercent ? '割引' : isYenOff ? '値引' : '売価変更',
@@ -753,13 +766,13 @@ basePrice,
 discountRate: isPercent ? value : null,
 discountAmount: isYenOff ? value : null,
 newPrice: isNewPrice ? value : null,
-finalPrice: isNewPrice ? value : basePrice ? (isPercent ? Math.round(basePrice * (100 - value) / 100) : Math.max(basePrice - value, 0)) : null
+finalPrice: isNewPrice ? value : basePrice ? (isPercent ? (value < 100 ? Math.round(basePrice * (100 - value) / 100) : null) : Math.max(basePrice - value, 0)) : null
 };
 }
 if (code.length === 26) {
 if (!isValidJanCheckDigit(code.slice(0, 13)) || !isValidGs1CheckDigit(code)) return null;
 const baseJan = code.slice(0, 13);
-const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const basePrice = embeddedBasePrice(baseJan);
 const rawExpiry = code.slice(13, 19);
 const expiry = rawExpiry === '999999' ? null : `${code.slice(13, 15)}/${code.slice(15, 17)} ${code.slice(17, 19)}時`;
 const flag = code.slice(19, 21);
@@ -786,14 +799,14 @@ const isYenOff = unit === '2';
 const isNewPrice = unit === '3';
 return {
 isDiscountLabel: true,
-discountKind: isPercent ? '割引' : isYenOff ? '値引' : '売価変更',
+discountKind: isPercent ? '割引' : isYenOff ? '値引' : isNewPrice ? '売価変更' : '種別不明',
 estimated: !isPercent && !isYenOff && !isNewPrice,
 baseJan,
 basePrice,
 discountRate: isPercent ? value : null,
 discountAmount: isYenOff ? value : null,
 newPrice: isNewPrice ? value : null,
-finalPrice: isNewPrice ? value : (basePrice && value ? (isPercent ? Math.round(basePrice * (100 - value) / 100) : isYenOff ? Math.max(basePrice - value, 0) : null) : null),
+finalPrice: isNewPrice ? value : (basePrice && value ? (isPercent ? (value < 100 ? Math.round(basePrice * (100 - value) / 100) : null) : isYenOff ? Math.max(basePrice - value, 0) : null) : null),
 expiry,
 markdownFlag: flag
 };
@@ -804,7 +817,7 @@ const baseJan = code.slice(2, 15);
 const rate = Number(code.slice(16, 18));
 if (!rate || rate >= 100) return null;
 const exp = code.slice(18, 24);
-const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const basePrice = embeddedBasePrice(baseJan);
 return {
 isDiscountLabel: true,
 discountKind: '割引',
@@ -812,7 +825,7 @@ estimated: false,
 baseJan,
 basePrice,
 discountRate: rate,
-finalPrice: basePrice ? Math.round(basePrice * (100 - rate) / 100) : null,
+finalPrice: basePrice && rate < 100 ? Math.round(basePrice * (100 - rate) / 100) : null,
 expiry: exp === '991231' ? null : exp
 };
 }
@@ -820,7 +833,7 @@ if (code.startsWith('0000') && code[17] === '2' && isValidJanCheckDigit(code.sli
 const baseJan = code.slice(4, 17);
 const rate = Number(code.slice(18, 23));
 if (!rate || rate >= 100) return null;
-const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const basePrice = embeddedBasePrice(baseJan);
 return {
 isDiscountLabel: true,
 discountKind: '割引',
@@ -828,12 +841,12 @@ estimated: false,
 baseJan,
 basePrice,
 discountRate: rate,
-finalPrice: basePrice ? Math.round(basePrice * (100 - rate) / 100) : null
+finalPrice: basePrice && rate < 100 ? Math.round(basePrice * (100 - rate) / 100) : null
 };
 }
 const baseJan = code.slice(11);
 if (!isValidJanCheckDigit(baseJan) || !classifyJanCode(baseJan).kind.includes('インストア')) return null;
-const basePrice = Number(baseJan.slice(8, 12));
+const basePrice = embeddedBasePrice(baseJan);
 if (!basePrice) return null;
 const discountTypeCode = code.slice(4, 11);
 const discountRate = discountTypeCode === '3896715' ? 20 : null;
@@ -856,16 +869,16 @@ if (!val) return null;
 const isPercent = kind === '0';
 const isNewPrice = kind === '3';
 if (isPercent && val >= 100) return null;
-const basePrice = classifyJanCode(baseJan).kind.includes('インストア') ? Number(baseJan.slice(8, 12)) || null : null;
+const basePrice = embeddedBasePrice(baseJan);
 return {
 isDiscountLabel: true,
-discountKind: isPercent ? '割引' : '売価変更',
+discountKind: isPercent ? '割引' : isNewPrice ? '売価変更' : '種別不明',
 estimated: !isPercent && !isNewPrice,
 baseJan,
 basePrice,
 discountRate: isPercent ? val : null,
 newPrice: isNewPrice ? val : null,
-finalPrice: isNewPrice ? val : (isPercent && basePrice ? Math.round(basePrice * (100 - val) / 100) : null)
+finalPrice: isNewPrice ? val : (isPercent && basePrice && val < 100 ? Math.round(basePrice * (100 - val) / 100) : null)
 };
 }
 if (code.startsWith('15') && isValidGs1CheckDigit(code)) {
@@ -892,7 +905,7 @@ const isYenOff = kindDigit === '2';
 const isNewPrice = (kindDigit === '3' && !isPercent) || kindDigit === '6' || kindDigit === '7';
 if (!isPercent && !isYenOff && !isNewPrice) return null;
 if (isPercent && value >= 100) return null;
-const basePrice = headKind.includes('インストア') ? Number(head.slice(8, 12)) || null : null;
+const basePrice = embeddedBasePrice(head);
 const finalPrice = isNewPrice ? value : basePrice ? (isPercent ? Math.round(basePrice * (100 - value) / 100) : Math.max(basePrice - value, 0)) : null;
 return {
 isDiscountLabel: true,
@@ -911,8 +924,13 @@ if (!isValidJanCheckDigit(code)) return null;
 if (!classifyJanCode(code).kind.includes('インストア')) return null;
 return decodeInstoreCode('0' + code);
 }
+if (code.length === 14 && code[0] === '0' && !/^0(45|49)/.test(code)) {
+// ITF-14 wrapping a 13-digit in-store code: the leading zero does not
+// change the GS1 check digit, so the inner code decodes as-is.
+return decodeInstoreCode(code.slice(1));
+}
 if (code.length !== 13 || !isValidJanCheckDigit(code)) return null;
-if (decodeSCompanyCode(code)) return null;
+if (decodeSCompanyCode(code) || decodeFamimaFfCode(code)) return null;
 if (!classifyJanCode(code).kind.includes('インストア')) return null;
 const pcdValid = priceCheckDigit4(code.slice(8, 12)) === Number(code[7]);
 const price = Number(code.slice(8, 12));
@@ -1041,8 +1059,8 @@ export function extractPageTaxInfo(html, priceInclTax = null) {
 const text = htmlToText(html).normalize('NFKC');
 let priceExclTax = null;
 const exclPatterns = [
-/(?:本体価格|税抜価格|税別価格|税抜|税別)\s*[:：]?\s*(?:¥|￥)?\s*([0-9,]+)(?!\.[0-9])\s*円?/,
-/(?:¥|￥)?\s*([0-9,]+)(?!\.[0-9])\s*円\s*[（(]\s*(?:税抜|税別|本体)\s*[）)]/
+/(?:本体価格|税抜価格|税別価格|税抜|税別)\s*[:：]?\s*(?:¥|￥)?\s*(?<![0-9.])([0-9,]+)(?!\.[0-9])\s*円?/,
+/(?:¥|￥)?\s*(?<![0-9.])([0-9,]+)(?!\.[0-9])\s*円\s*[（(]\s*(?:税抜|税別|本体)\s*[）)]/
 ];
 for (const pattern of exclPatterns) {
 const match = text.match(pattern);
@@ -1081,7 +1099,7 @@ return sorted.length % 2 === 1? sorted[mid]: Math.round((sorted[mid - 1] + sorte
 }
 
 export function summarizePrices(hits) {
-const all = hits.filter((hit) => Number.isFinite(hit.price) && hit.price > 0);
+const all = hits.filter((hit) => validRetailPrice(hit.price) !== null);
 if (all.length === 0) return null;
 const singles = all.filter((hit) =>!isCaseSaleName(hit.name));
 if (singles.length >= 1) {
@@ -1134,7 +1152,7 @@ const name = String(hit.name?? '');
 const condition = String(hit.condition ?? '');
 return {
 name,
-price: Number(hit.price),
+price: validRetailPrice(hit.price) ?? NaN,
 brand: maker,
 productBrand: String(hit.brand?.name ?? ''),
 condition,
@@ -1155,7 +1173,7 @@ return items
 const name = String(item.itemName?? '');
 return {
 name,
-price: Number(item.itemPrice),
+price: validRetailPrice(item.itemPrice) ?? NaN,
 brand: '',
 productBrand: '',
 isUsed: isUsedItemName(name),
@@ -1233,10 +1251,11 @@ export function extractExplicitUnitPrice(text) {
   const normalized = String(text ?? '').replace(/&yen;/g, '¥').normalize('NFKC').replace(/,/g, '');
   // Capture decimals too: truncating ￥19.55 to 19 invents a price.
   const patterns = [
-    /(?:¥|￥)\s*(\d+(?:\.\d+)?)\s*\/\s*1\s*(?:個|本|袋|枚|箱|パック|セット)?/,
+    /(?:¥|￥)\s*(\d+(?:\.\d+)?)\s*\/\s*1\s*(?:個|本|袋|枚|箱|パック|セット)(?![0-9])/,
+    /(?:¥|￥)\s*(\d+(?:\.\d+)?)\s*\/\s*1(?![0-9A-Za-z個本袋枚箱パックセットgGｍlL])/,
     /(\d+(?:\.\d+)?)\s*円\s*\/\s*1?\s*(?:個|本|袋|枚|箱|パック)/,
     /1\s*(?:個|本|袋|枚|箱|パック)あたり\s*(?:¥|￥)?\s*(\d+(?:\.\d+)?)\s*円?/,
-    /単価\s*[:：]?\s*(?:¥|￥)?\s*(\d+(?:\.\d+)?)\s*円?/
+    /単価\s*[:：]?\s*(?:¥|￥)?\s*(?<![0-9.])(\d+(?:\.\d+)?)\s*円?/
   ];
   for (const pattern of patterns) {
     const price = validRetailPrice(normalized.match(pattern)?.[1]);
@@ -1257,10 +1276,22 @@ export function extractSnippetPrice(text) {
   // list/reference price, coupon/discount, points) when they appear
   // before the real price in the snippet.
   for (const match of normalized.matchAll(/(?:[¥￥]\s*)?([0-9][0-9,]*(?:\.[0-9]+)?)\s*円|[¥￥]\s*([0-9][0-9,]*(?:\.[0-9]+)?)/g)) {
-    const before = normalized.slice(Math.max(0, match.index - 14), match.index);
-    const after = normalized.slice(match.index + match[0].length, match.index + match[0].length + 12);
-    if (/(?:送料|希望小売価格|定価|参考価格|通常価格|メーカー希望小売価格)\s*[:：]?\s*$/.test(before)) continue;
-    if (/^\s*(?:OFF|off|引き|割引|クーポン|分ポイント|ポイント)/.test(after)) continue;
+    let before = normalized.slice(Math.max(0, match.index - 24), match.index);
+    const after = normalized.slice(match.index + match[0].length, match.index + match[0].length + 16);
+    // "送料無料 782円" states the real price; only the shipping phrase
+    // itself must not make the amount look like a shipping fee.
+    before = before.replace(/送料無料\s*で?\s*$/, '');
+    // Non-price labels, allowing a few intervening words (送料は全国一律550円,
+    // 希望小売価格（税込）1,320円, 参考価格：税込1,320円, 通常価格より500円お得).
+    const isFinalPriceLabel = /(?:後価格|込み価格|込価格)\s*[:：]?\s*$/.test(before);
+    // A label right after a previous amount (500円値引き 782円) belongs to
+    // that amount, not to this one.
+    const labelBelongsToPrevious = /円[^0-9円]{0,6}(?:値引き|割引|クーポン|還元|キャッシュバック)[^0-9円]{0,4}$/.test(before);
+    if (!isFinalPriceLabel && !labelBelongsToPrevious && (
+      /(?:送料|配送料|手数料|希望小売価格|参考小売価格|参考価格|通常販売価格|通常価格|メーカー価格|小売価格|定価|旧価格|改定前価格|クーポン額|割引額|値引き額|還元額|クーポン|値引き|割引|あたり)\s*(?:[:：]\s*)?(?:は[^0-9円]{0,5}|が|別|より|税込|無料まであと|まであと|（税込）|\(税込\))?\s*$/.test(before) ||
+      /単価\s*(?:[（(][^）)]*[）)])?\s*[:：]?\s*$/.test(before)
+    )) continue;
+    if (/^\s*(?:OFF|off|引き|割引|値引き|クーポン|分ポイント|分のクーポン|分のポイント|相当|還元|キャッシュバック|ポイント|お得|以上で送料無料|購入で|\/\s*[0-9]+\s*(?:g|kg|ml|mL|L))/.test(after)) continue;
     const price = validRetailPrice((match[1] ?? match[2]).replace(/,/g, ''));
     if (price) return price;
   }
@@ -1284,19 +1315,43 @@ function metaContent(html, property) {
   const reverse = new RegExp('<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']' + property.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '["\']', 'i');
   return decodeHtmlEntities(String(html ?? '').match(pattern)?.[1] ?? String(html ?? '').match(reverse)?.[1] ?? '');
 }
+// First structured "price" that is not a list price or a foreign-currency
+// amount. schema.org writes list prices as priceSpecification with
+// priceType .../ListPrice, which can precede the selling price.
+export function extractStructuredPrice(html) {
+  const source = String(html ?? '');
+  for (const match of source.matchAll(/"price"\s*:\s*"?([0-9][0-9,]*(?:\.[0-9]+)?)"?/g)) {
+    // Only the enclosing object segment decides: a ListPrice specification
+    // or a foreign currency in a neighbouring object must not taint (or
+    // legitimise) this amount.
+    const segStart = Math.max(source.lastIndexOf('{', match.index), source.lastIndexOf('}', match.index));
+    const segEnd = source.indexOf('}', match.index + match[0].length);
+    const segment = source.slice(segStart + 1, segEnd === -1 ? match.index + match[0].length + 160 : segEnd);
+    if (/ListPrice/.test(segment)) continue;
+    const currency = segment.match(/"priceCurrency"\s*:\s*"([A-Za-z]{3})"/)?.[1];
+    if (currency && currency.toUpperCase() !== 'JPY') continue;
+    const price = validRetailPrice(match[1].replace(/,/g, ''));
+    if (price) return price;
+  }
+  return null;
+}
 export function extractPageUnitPrice(html, jan) {
   const text = htmlToText(html);
   if (jan && !String(html ?? '').includes(jan) && !text.includes(jan)) return null;
   const explicit = extractExplicitUnitPrice(text);
   if (explicit) return explicit;
-  if (/1セット\s*\d+\s*(?:個|本|袋|枚)入|セット価格|ケース販売/.test(text)) return null;
-  const metaPrice = validRetailPrice(metaContent(html, 'product:price:amount'));
+  if (/1セット\s*\d+\s*(?:個|本|袋|枚)入|セット価格|ケース販売|まとめ買い/.test(text)) return null;
+  const metaCurrency = metaContent(html, 'product:price:currency');
+  const metaPrice = !metaCurrency || metaCurrency.toUpperCase() === 'JPY'
+    ? validRetailPrice(metaContent(html, 'product:price:amount'))
+    : null;
   if (metaPrice) return metaPrice;
-  const jsonLdPrice = validRetailPrice(String(html ?? '').match(/"price"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?/)?.[1]);
+  const jsonLdPrice = extractStructuredPrice(html);
   if (jsonLdPrice) return jsonLdPrice;
   const normalized = text.normalize('NFKC');
-  const labelled = normalized.match(/(?<!希望小売|参考|通常)価格\s*[:：]?\s*(?:¥|￥)\s*([0-9,]+)\s*(?:円)?\s*[（(]税込[）)]/)
-    || normalized.match(/(?:税込価格|販売価格|(?<!希望小売|参考|通常)価格|売価)\s*[:：]?\s*([0-9,]+)\s*円/);
+  const notListPrice = '(?<!希望小売\\s*|参考小売\\s*|参考\\s*|通常販売\\s*|通常\\s*|メーカー\\s*|小売\\s*|旧\\s*|改定前\\s*)';
+  const labelled = normalized.match(new RegExp(notListPrice + '価格\\s*[:：]?\\s*(?:¥|￥)\\s*([0-9,]+)\\s*(?:円)?\\s*[（(]税込[）)]'))
+    || normalized.match(new RegExp('(?:税込価格|(?<!通常)販売価格|' + notListPrice + '価格|売価)\\s*[:：]?\\s*([0-9,]+)\\s*円'));
   return labelled ? validRetailPrice(labelled[1].replace(/,/g, '')) : null;
 }
 // Monotaro's CDN rejects non-browser user agents with HTTP 403 (verified
@@ -1351,12 +1406,15 @@ export function parseShopifyProductJson(json, jan, url) {
   if (!json || typeof json !== 'object') return [];
   const body = String(json.body_html ?? '');
   const variants = Array.isArray(json.variants) ? json.variants : [];
-  const variant = variants.find((entry) => String(entry?.barcode ?? '') === jan) ?? variants[0];
-  const identified = String(json.handle ?? '') === jan || body.includes(jan) ||
-    variants.some((entry) => String(entry?.barcode ?? '') === jan);
-  if (!identified || !json.title || !variant) return [];
+  const barcodeVariant = variants.find((entry) => String(entry?.barcode ?? '') === jan);
+  // A JAN that only appears in the body does not say which variant it is;
+  // adopting the first variant's price would invent the JAN item's price.
+  const variant = barcodeVariant ??
+    (String(json.handle ?? '') === jan || variants.length === 1 ? variants[0] : null);
+  const identified = String(json.handle ?? '') === jan || body.includes(jan) || Boolean(barcodeVariant);
+  if (!identified || !json.title || variants.length === 0) return [];
   // Shopify Ajax product JSON prices are in the currency subunit (sen).
-  const price = validRetailPrice(Number(variant.price) / 100);
+  const price = variant ? validRetailPrice(Number(variant.price) / 100) : null;
   const image = String(json.featured_image ?? json.images?.[0] ?? '');
   const is100YenShop = /daisonet\.com|watts-online\.jp|cando-web\.co\.jp/i.test(String(url ?? ''));
   const taxInfo = is100YenShop ? infer100YenShopTaxInfo(price) : extractPageTaxInfo(body, price);
@@ -1434,7 +1492,7 @@ export function parseAskulProductHtml(html, jan, url) {
     // (希望小売価格 earlier on the page must not match, hence the
     // 販売単位 anchor with no ￥ in between.)
     price = validRetailPrice(
-      text.match(/販売単位[^￥]{0,80}?価格\s*￥\s*([0-9,]+)\s*[（(]税込[）)]/)?.[1]?.replace(/,/g, ''));
+      text.match(/販売単位[^￥]{0,80}?(?<!希望小売|参考|通常|メーカー)価格\s*￥\s*([0-9,]+)\s*[（(]税込[）)]/)?.[1]?.replace(/,/g, ''));
     if (!price) {
       price = validRetailPrice(
         String(html ?? '').match(/"@type"\s*:\s*"Product"[\s\S]*?"price"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?/)?.[1]);
@@ -1444,7 +1502,12 @@ export function parseAskulProductHtml(html, jan, url) {
       // amount after the sales unit, before any bulk-discount tiers.
       const unitIndex = text.indexOf('販売単位');
       const afterUnit = unitIndex >= 0 ? text.slice(unitIndex, unitIndex + 160) : '';
-      price = validRetailPrice(afterUnit.match(/￥\s*([0-9,]+)\s*[（(]税込[）)]/)?.[1]?.replace(/,/g, ''));
+      for (const match of afterUnit.matchAll(/￥\s*([0-9,]+)\s*[（(]税込[）)]/g)) {
+        const beforeAmount = afterUnit.slice(Math.max(0, match.index - 14), match.index);
+        if (/(?:希望小売価格|参考価格|通常価格|送料)\s*$/.test(beforeAmount)) continue;
+        price = validRetailPrice(match[1].replace(/,/g, ''));
+        if (price) break;
+      }
     }
   }
   const taxInfo = price ? extractPageTaxInfo(html, price) : { taxRate: null, priceExclTax: null };
@@ -1655,10 +1718,18 @@ export function parseOgProductHtml(html, jan, url) {
     .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)));
   name = name.replace(/^【カインズ】/, '').split(/\s*[-–—|｜]\s*(?:メーカー別|通販|ホームセンター|西友|楽天)/)[0].replace(/\s+/g, ' ').trim();
   if (!name || GENERIC_SITE_TITLE_PATTERN.test(name) || /身近なスーパーがネットスーパーで便利に/.test(name)) return [];
-  const priceRaw = text.match(/"final_price"\s*:\s*"?([0-9,.]+)/)?.[1] ||
-    text.match(/"price"\s*:\s*"?([0-9,]+(?:\.[0-9]+)?)/)?.[1] ||
-    text.match(/itemprop="price"[^>]*content="([0-9,]+(?:\.[0-9]+)?)"/)?.[1] || '';
-  const price = validRetailPrice(priceRaw.replace(/,/g, '')) || extractPageUnitPrice(html, jan);
+  let finalPrice = null;
+  for (const match of text.matchAll(/"final_price"\s*:\s*"?([0-9][0-9,]*(?:\.[0-9]+)?)/g)) {
+    const beforeAmount = text.slice(Math.max(0, match.index - 48), match.index);
+    if (/(?:shipping|送料)[^}]*$/i.test(beforeAmount)) continue;
+    finalPrice = validRetailPrice(match[1].replace(/,/g, ''));
+    if (finalPrice) break;
+  }
+  const itempropCurrency = text.match(/itemprop="priceCurrency"[^>]*content="([A-Za-z]{3})"/)?.[1];
+  const itempropPrice = !itempropCurrency || itempropCurrency.toUpperCase() === 'JPY'
+    ? validRetailPrice(text.match(/itemprop="price"[^>]*content="([0-9,]+(?:\.[0-9]+)?)"/)?.[1]?.replace(/,/g, ''))
+    : null;
+  const price = finalPrice || extractStructuredPrice(html) || itempropPrice || extractPageUnitPrice(html, jan);
   const imageUrl = metaContent(html, 'og:image');
   // SPA/soft-404 shells echo the JAN in og:url/canonical while serving a generic
   // site OGP banner and no product price or Product schema.
@@ -1721,7 +1792,7 @@ export function parseSevenElevenHtml(html, itemCode, url) {
   ).replace(/\s*[|｜]\s*セブン[‐\-]イレブン.*$/, '').replace(/\s+/g, ' ').trim();
   if (!rawName || GENERIC_SITE_TITLE_PATTERN.test(rawName)) return [];
   const plain = htmlToText(text).normalize('NFKC');
-  const priceMatch = plain.match(/([0-9,]+)\s*円\s*[（(]\s*税込\s*([0-9,]+(?:\.[0-9]+)?)\s*円\s*[）)]/);
+  const priceMatch = plain.match(/(?<![0-9.])([0-9,]+)\s*円\s*[（(]\s*税込\s*([0-9,]+(?:\.[0-9]+)?)\s*円\s*[）)]/);
   let priceExclTax = null;
   let price = null;
   let taxRate = null;
@@ -1817,7 +1888,7 @@ export function parseFamimaFfHtml(html, itemCode, url) {
   ).replace(/\s*[|｜]\s*商品情報.*$/, '').replace(/\s+/g, ' ').trim();
   if (!rawName || GENERIC_SITE_TITLE_PATTERN.test(rawName)) return [];
   const plain = htmlToText(text).normalize('NFKC');
-  const priceMatch = plain.match(/([0-9,]+)\s*円\s*[（(]\s*税込\s*([0-9,]+)\s*円\s*[）)]/);
+  const priceMatch = plain.match(/(?<![0-9.])([0-9,]+)\s*円\s*[（(]\s*税込\s*([0-9,]+)\s*円\s*[）)]/);
   let priceExclTax = null;
   let price = null;
   let taxRate = null;
@@ -1973,7 +2044,7 @@ if (!name) return [];
 const priceWhole = text.match(/id="ContentPlaceHolder1_LblBaika"[^>]*>([0-9,]+)/)?.[1];
 const priceDecimal = text.match(/id="ContentPlaceHolder1_LblBaikaDec"[^>]*>(\.[0-9]+)/)?.[1] ?? '';
 const price = priceWhole ? Math.round(Number(priceWhole.replace(/,/g, '') + priceDecimal)) : null;
-const validPrice = Number.isFinite(price) && price > 0 ? price : null;
+const validPrice = validRetailPrice(price);
 const hontaiRaw = text.match(/id="ContentPlaceHolder1_LblHontai"[^>]*>([0-9,]+)/)?.[1];
 let taxInfo = validPrice ? extractPageTaxInfo(html, validPrice) : { taxRate: null, priceExclTax: null };
 if (validPrice && hontaiRaw && !taxInfo.taxRate) {
@@ -2146,7 +2217,7 @@ function summarizeCluster(targetHits, { singleOnly, packCount, packUnit, source 
 
 export function summarizeIntegratedPrices(hits, options = {}) {
   const { source = '', defaultTaxRate = null, singlesOnly = false, forceSingle = false } = options;
-  const all = (hits ?? []).filter((hit) => Number.isFinite(hit.price) && hit.price > 0);
+  const all = (hits ?? []).filter((hit) => validRetailPrice(hit.price) !== null);
   if (all.length === 0) return null;
   if (forceSingle) {
     // The price is already the JAN-matched sales unit (e.g. 1袋40個入),
@@ -2381,7 +2452,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 16,
+    lookupVersion: 17,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2411,7 +2482,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 16,
+lookupVersion: 17,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -2429,7 +2500,7 @@ foundAt: new Date().toISOString()
 // price is unknown. Only a missing result (or the ISBN not-found notice)
 // is an identification failure.
 export function isIdentifiedResult(result) {
-  return Boolean(result?.name) && result.name !== '書誌情報で特定できませんでした';
+  return Boolean(result?.name) && result.name !== '書誌情報で特定できませんでした' && result.name !== '不明';
 }
 
 // In-store codes (NON-PLU, fresh-food 26-digit, RCN, markdown labels on an
@@ -2438,11 +2509,24 @@ export function isIdentifiedResult(result) {
 // still counts as a successful lookup for the reaction (user request
 // 2026-12-27: インストアとして価格推定できる場合はバツにしない).
 // Markdown/discount labels on a normal JAN and in-store codes with no
-// embedded price do not count.
+// embedded price do not count. Book second-row codes (192, base price),
+// magazine codes with a price add-on, Lawson 15-prefix labels (tax-included
+// selling price) and FamilyMart eco-discount codes (discount amount) also
+// count when their embedded price/amount can be read (user request
+// 2026-12-27: 書籍・雑誌・15前置・エコ割も価格が読めれば✅).
 export function hasEstimatedInstorePrice(jan, decoded = decodeInstoreCode(jan)) {
+  if (Number(decodeBookCode(jan)?.price) > 0) return true;
+  if (Number(decodeMagazineCode(jan)?.price) > 0) return true;
   if (!decoded) return false;
-  const isInstore = classifyJanCode(jan).kind.includes('インストア')
-    || (decoded.baseJan ? classifyJanCode(decoded.baseJan).kind.includes('インストア') : false);
+  const kind = classifyJanCode(jan).kind;
+  if (kind.includes('15前置') && Number(decoded.newPrice) > 0) return true;
+  if (kind.includes('エコ割') && Number(decoded.discountAmount) > 0) return true;
+  // When the label wraps a base code, the base decides: a two-row label
+  // whose first segment happens to start with an in-store prefix must not
+  // turn a normal-JAN markdown into an in-store success.
+  const isInstore = decoded.baseJan
+    ? classifyJanCode(decoded.baseJan).kind.includes('インストア')
+    : classifyJanCode(jan).kind.includes('インストア');
   if (!isInstore) return false;
   return [decoded.price, decoded.finalPrice, decoded.newPrice, decoded.basePrice]
     .some((price) => Number(price) > 0);
@@ -2609,14 +2693,28 @@ const match = String(xml ?? '').match(new RegExp('<' + tag + '>([^<]*)</' + tag 
 return match ? match[1].trim() : '';
 }
 
+// Book prices are whole yen. Parse strictly so a comma, a decimal, or a
+// second amount in the same field cannot truncate or concatenate into a
+// different price (NDL "1980円（税込2178円）" must stay 1980, not 19802178).
+export function parseBookPriceYen(raw) {
+const text = String(raw ?? '').trim();
+if (!text || /[～〜~]/.test(text)) return null;
+const withYen = text.match(/(?<![0-9.])([0-9][0-9,]*)\s*円/);
+const bare = text.match(/^([0-9][0-9,]*)(?:\.0+)?$/);
+const digits = (withYen?.[1] ?? bare?.[1] ?? '').replace(/,/g, '');
+if (!digits) return null;
+const price = Number(digits);
+return Number.isInteger(price) && price > 0 && price <= 1000000 ? price : null;
+}
+
 export async function fetchIsdnJan(code, fetchTextFn = fetchText) {
 const xml = await fetchTextFn('https://isdn.jp/xml/' + code).catch(() => '');
 const name = xmlTag(xml, 'product-name');
 if (!name) return [];
-const price = Number.parseInt(xmlTag(xml, 'price'), 10);
+const price = parseBookPriceYen(xmlTag(xml, 'price'));
 return [{
 name,
-price: Number.isFinite(price) ? price : NaN,
+price: price ?? NaN,
 brand: xmlTag(xml, 'publisher-name'),
 productBrand: '',
 imageUrl: xmlTag(xml, 'sample-image-uri'),
@@ -2630,8 +2728,8 @@ const item = Array.isArray(json) ? json[0] : null;
 const summary = item?.summary;
 if (!summary?.title) return [];
 const priceRaw = item?.onix?.ProductSupply?.SupplyDetail?.Price?.[0]?.PriceAmount;
-const priceExclTax = Number.parseInt(String(priceRaw ?? ''), 10);
-const hasPrice = Number.isFinite(priceExclTax) && priceExclTax > 0;
+const priceExclTax = parseBookPriceYen(priceRaw);
+const hasPrice = priceExclTax !== null;
 return [{
 name: String(summary.title),
 price: hasPrice ? Math.round(priceExclTax * 1.10) : NaN,
@@ -2677,8 +2775,8 @@ for (const waitMs of [0, 5000, 15000]) {
 }
 const titles = [...String(xml).matchAll(/<title>([^<]+)<\/title>/g)].map((m) => m[1]).filter((t) => !t.includes('国立国会図書館'));
 if (titles.length === 0) return [];
-const priceExclTax = Number.parseInt(xmlTag(xml, 'dcndl:price').replace(/[^0-9]/g, ''), 10);
-const hasPrice = Number.isFinite(priceExclTax) && priceExclTax > 0;
+const priceExclTax = parseBookPriceYen(xmlTag(xml, 'dcndl:price'));
+const hasPrice = priceExclTax !== null;
 return [{
 name: titles[0],
 price: hasPrice ? Math.round(priceExclTax * 1.10) : NaN,
@@ -2951,7 +3049,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 16 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 17 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -2963,8 +3061,17 @@ if (cache && cache[jan]) {
 }
 if (jan.length === 18 || jan.length === 20 || jan.length === 22 || jan.length === 24 || jan.length === 26) {
 const decoded = decodeInstoreCode(jan);
+// Even when the discount form itself is unknown (unseen kind digit, zero
+// value), the wrapped base JAN can still be looked up by product.
+const wrappedBase = jan.startsWith('92') ? jan.slice(-14, -1)
+  : jan.startsWith('22') && jan.length === 22 ? jan.slice(8, 21)
+  : jan.startsWith('40') && jan.length === 22 ? jan.slice(2, 15)
+  : jan.startsWith('0000') && jan.length === 24 ? jan.slice(4, 17)
+  : (jan.startsWith('09') || jan.startsWith('27')) && (jan.length === 20 || jan.length === 24) ? jan.slice(2, 15)
+  : jan.slice(0, 13);
 const candidateBase = decoded?.baseJan
-  ?? (jan.length === 18 && decodeMagazineCode(jan) ? jan.slice(0, 13) : null);
+  ?? (jan.length === 18 && decodeMagazineCode(jan) ? jan.slice(0, 13) : null)
+  ?? (isValidJanCheckDigit(wrappedBase) ? wrappedBase : null);
 if (candidateBase && isValidJanCheckDigit(candidateBase)) {
   const baseKind = classifyJanCode(candidateBase).kind;
   if (
@@ -3033,7 +3140,7 @@ if (!result) {
 // the digits is usually an unrelated foreign listing.
 return {
   jan,
-  lookupVersion: 16,
+  lookupVersion: 17,
   name: '書誌情報で特定できませんでした',
   shortName: '書誌情報で特定できませんでした',
   maker: '不明',

@@ -136,7 +136,7 @@ function buildBarcodeInfoFields(jan, makerInfo = null) {
     const what = formatDiscountSummary(decoded);
     if (decoded.baseJan) fields.push({ name: '元JAN', value: decoded.baseJan, inline: true });
     fields.push({ name: decoded.discountKind ?? '値引き', value: what + (decoded.estimated ? '（推定）' : ''), inline: true });
-    if (decoded.basePrice && decoded.finalPrice) {
+    if (decoded.basePrice && decoded.finalPrice != null) {
       fields.push({ name: '価格', value: `約${decoded.basePrice.toLocaleString('ja-JP')}円 → 約${decoded.finalPrice.toLocaleString('ja-JP')}円`, inline: true });
     } else if (decoded.basePrice) {
       fields.push({ name: '元の価格', value: `約${decoded.basePrice.toLocaleString('ja-JP')}円`, inline: true });

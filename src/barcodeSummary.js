@@ -36,13 +36,16 @@ export function formatDiscountSummary(discount, baseMarketPrice = null) {
   if (!discount?.isDiscountLabel) return '';
   if (discount.discountRate) {
     const ref = discount.basePrice ?? baseMarketPrice;
-    const after = discount.finalPrice ?? (ref ? Math.round(ref * (100 - discount.discountRate) / 100) : null);
-    return `${discount.discountRate}%引き${after ? `（割引後 約${after.toLocaleString('ja-JP')}円）` : ''}`;
+    // A rate of 100% or more cannot yield a meaningful final price.
+    const after = discount.finalPrice ?? (ref && discount.discountRate < 100
+      ? Math.round(ref * (100 - discount.discountRate) / 100)
+      : null);
+    return `${discount.discountRate}%引き${after != null ? `（割引後 約${after.toLocaleString('ja-JP')}円）` : ''}`;
   }
   if (discount.discountAmount) {
     const ref = discount.basePrice ?? baseMarketPrice;
     const after = discount.finalPrice ?? (ref ? Math.max(ref - discount.discountAmount, 0) : null);
-    return `${discount.discountAmount.toLocaleString('ja-JP')}円引き${after ? `（値引後 約${after.toLocaleString('ja-JP')}円）` : ''}`;
+    return `${discount.discountAmount.toLocaleString('ja-JP')}円引き${after != null ? `（値引後 約${after.toLocaleString('ja-JP')}円）` : ''}`;
   }
   const newPrice = discount.newPrice ?? discount.finalPrice;
   if (newPrice) {
@@ -236,7 +239,7 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
       amount = decoded.finalPrice;
     } else if (decoded.newPrice != null) {
       amount = decoded.newPrice;
-    } else if (decoded.discountRate && refPrice) {
+    } else if (decoded.discountRate && decoded.discountRate < 100 && refPrice) {
       amount = Math.round(refPrice * (100 - decoded.discountRate) / 100);
     } else if (decoded.discountAmount && refPrice) {
       amount = Math.max(refPrice - decoded.discountAmount, 0);
@@ -258,12 +261,15 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
     }
     if (!source) source = 'バーコード内蔵';
   } else if (result) {
-    amount = result.price?.median ?? magazine?.price ?? null;
+    amount = result.price?.median ?? magazine?.price ?? decoded?.price ?? null;
     priceNote = result.price
       ? priceText(result)
       : magazine?.price
         ? `本体価格 ${magazine.price.toLocaleString('ja-JP')}円（税込10%参考 ${Math.round(magazine.price * 1.1).toLocaleString('ja-JP')}円）`
-        : priceText(result);
+        : decoded?.price
+          ? `埋め込み価格 ${decoded.price.toLocaleString('ja-JP')}円（${decoded.priceCdValid ? 'プライスCD一致' : '推定'}・税込8%参考 ${Math.round(decoded.price * 1.08).toLocaleString('ja-JP')}円）`
+          : priceText(result);
+    if (!result.price && decoded?.price && !source) source = 'バーコード内蔵';
   } else if (decoded?.price) {
     amount = decoded.price;
     const label = decoded.priceCdValid ? 'プライスCD一致' : '推定';
