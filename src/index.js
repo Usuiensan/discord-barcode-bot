@@ -23,6 +23,7 @@ import {
   fetchMakerOwner,
   formatJanReply,
   gs1Country,
+  hasEstimatedInstorePrice,
   inspectCheckDigit,
   isIdentifiedResult,
   loadJanCache,
@@ -246,7 +247,9 @@ async function processBarcodeLookup(message, parsed) {
         : finalInfo.cls.detail;
     if (detail) embed.setDescription(detail);
     await message.reply(withSilentFlags({ embeds: [embed], components, allowedMentions: { parse: [] } })).catch(() => {});
-    return false;
+    // No product name, but an in-store code whose embedded price could be
+    // estimated still counts as success for the reaction.
+    return hasEstimatedInstorePrice(jan, discount);
   }
 
   const data = buildJanEmbedData(result, makerInfo);
@@ -269,8 +272,9 @@ async function processBarcodeLookup(message, parsed) {
       await message.reply(withSilentFlags({ content: formatJanReply(result), allowedMentions: { parse: [] } })).catch(() => {});
     });
   // Price unknown still counts as identified; only a missing product
-  // (including the ISBN not-found notice) is a failure.
-  return isIdentifiedResult(result);
+  // (including the ISBN not-found notice) is a failure. An in-store code
+  // with an estimable embedded price also counts as success.
+  return isIdentifiedResult(result) || hasEstimatedInstorePrice(jan, discount);
 }
 
 async function handlePrintButton(interaction) {

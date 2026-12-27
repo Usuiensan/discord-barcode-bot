@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
 extractPageUnitPrice,
 extractSnippetPrice,
+hasEstimatedInstorePrice,
 isIdentifiedResult,
 lookupJan,
 lookupReactionEmoji,
@@ -261,4 +262,24 @@ test('lookup reaction is ✅ only when every code was identified', () => {
   assert.equal(isIdentifiedResult({ name: '商品', price: null }), true);
   assert.equal(isIdentifiedResult(null), false);
   assert.equal(isIdentifiedResult({ name: '書誌情報で特定できませんでした', price: null }), false);
+});
+
+test('in-store codes with an estimable embedded price are not ❌', () => {
+  // Fresh-food 26-digit label (real Valor sample): no product name, but
+  // the embedded NON-PLU price 652 can be estimated (2026-12-27 request).
+  assert.equal(hasEstimatedInstorePrice('28225625065271228231000007'), true);
+  // NON-PLU 13-digit, with and without a valid price CD.
+  assert.equal(hasEstimatedInstorePrice('0283125701780'), true);
+  assert.equal(hasEstimatedInstorePrice('0400657302708'), true);
+  // Markdown label on an in-store base: final price 118 is estimable.
+  assert.equal(hasEstimatedInstorePrice('27100188016881208180200503'), true);
+  // In-store code with no embedded price stays a failure.
+  assert.equal(hasEstimatedInstorePrice('2900000000001'), false);
+  // Discount labels on a normal JAN are not in-store price estimates,
+  // even when a new price is embedded.
+  assert.equal(hasEstimatedInstorePrice('490173783214780298'), false);
+  assert.equal(hasEstimatedInstorePrice('274901737832147230991231'), false);
+  // Normal JAN / standalone discount code: no in-store price.
+  assert.equal(hasEstimatedInstorePrice('4582465653138'), false);
+  assert.equal(hasEstimatedInstorePrice('99200040'), false);
 });

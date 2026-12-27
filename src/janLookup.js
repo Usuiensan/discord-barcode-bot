@@ -2432,8 +2432,25 @@ export function isIdentifiedResult(result) {
   return Boolean(result?.name) && result.name !== '書誌情報で特定できませんでした';
 }
 
-// ✅ when every code in the message was identified, ❌ when any failed
-// (user request 2026-12-26).
+// In-store codes (NON-PLU, fresh-food 26-digit, RCN, markdown labels on an
+// in-store base, ...) cannot be identified by product name, but when a
+// price can be estimated from the digits embedded in the code itself that
+// still counts as a successful lookup for the reaction (user request
+// 2026-12-27: インストアとして価格推定できる場合はバツにしない).
+// Markdown/discount labels on a normal JAN and in-store codes with no
+// embedded price do not count.
+export function hasEstimatedInstorePrice(jan, decoded = decodeInstoreCode(jan)) {
+  if (!decoded) return false;
+  const isInstore = classifyJanCode(jan).kind.includes('インストア')
+    || (decoded.baseJan ? classifyJanCode(decoded.baseJan).kind.includes('インストア') : false);
+  if (!isInstore) return false;
+  return [decoded.price, decoded.finalPrice, decoded.newPrice, decoded.basePrice]
+    .some((price) => Number(price) > 0);
+}
+
+// ✅ when every code in the message was identified (or, for in-store codes,
+// its price could be estimated), ❌ when any failed
+// (user requests 2026-12-26, 2026-12-27).
 export function lookupReactionEmoji(identifiedFlags) {
   return identifiedFlags.length > 0 && identifiedFlags.every(Boolean) ? '✅' : '❌';
 }
