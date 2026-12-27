@@ -107,6 +107,23 @@ test('26-digit code with 999999 expiry and kind 1 (% off) / 2 (yen off)', () => 
   assert.equal(dYen.finalPrice, 118);
 });
 
+test('26-digit fresh-food label with flag 10 / value 0000 is not a discount', () => {
+  // Real Valor label (2026-12-27): pork slices, NON-PLU 2822562506527
+  // (embedded price 652, price CD valid), expiry 12/28 23:00, no markdown.
+  const code = '28225625065271228231000007';
+  assert.equal(parseJanCode(code).checkDigitOk, true);
+  assert.equal(classifyJanCode(code).kind, '生鮮インストアコード（26桁・消費期限付き）');
+  const decoded = decodeInstoreCode(code);
+  assert.equal(decoded.isDiscountLabel, undefined);
+  assert.equal(decoded.isFreshInstoreCode, true);
+  assert.equal(decoded.baseJan, '2822562506527');
+  assert.equal(decoded.price, 652);
+  assert.equal(decoded.priceCdValid, true);
+  assert.equal(decoded.expiry, '12/28 23時');
+  assert.equal(decoded.markdownFlag, '10');
+  assert.equal(decoded.markdownPrice, 0);
+});
+
 test('24-digit Cosmos (27) and Maizuru (0000) formats decode accurately', () => {
   const cosmos = '274901737832147230991231';
   assert.equal(classifyJanCode(cosmos).kind, '値引きコード（24桁・ドラッグコスモス形式）');

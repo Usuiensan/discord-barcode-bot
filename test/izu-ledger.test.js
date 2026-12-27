@@ -185,6 +185,16 @@ test('spreadsheet IMPORTDATA resolves NON-PLU, instore, discounts, 2-row EAN-13,
   assert.equal(kr.baseJan, '8801068919400');
   assert.match(kr.detailNote, /消費期限:08日 20時/);
 
+  // 26-digit fresh-food label, no markdown yet (real Valor pork label)
+  const fresh26 = await janLookupResponse('28225625065271228231000007', noNet);
+  assert.equal(fresh26.kind, '生鮮インストアコード（26桁・消費期限付き）');
+  assert.equal(fresh26.amount, 652);
+  assert.equal(fresh26.embeddedPrice, 652);
+  assert.equal(fresh26.baseJan, '2822562506527');
+  assert.equal(fresh26.discountText, '');
+  assert.match(fresh26.detailNote, /消費期限:12\/28 23時/);
+  assert.equal(formatSheetCompactRow(fresh26), '"インストア（NON-PLU）",652\n');
+
   // Check digit mismatch reports expected trailing digit and suppresses price
   const badCd = await janLookupResponse('4902777238334', noNet);
   assert.equal(badCd.checkDigitOk, false);

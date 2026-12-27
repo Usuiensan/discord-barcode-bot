@@ -432,6 +432,9 @@ if (isJanPlusDiscount22(code)) {
 return { kind: '値引きコード（22桁）', detail: '22桁値引きコード（後置型 01/81=売価変更・02=円引・03/83=%引、または前置22/40型）。' };
 }
 if (code.length === 26) {
+if (code.slice(19, 25) === '100000') {
+return { kind: '生鮮インストアコード（26桁・消費期限付き）', detail: 'インストアコード13桁＋消費期限MMDDHH＋見切り識別フラグ10＋見切り価格0000＋C/Dの形式です。見切り（値引き）は入っておらず、商品名・単価・重量はコード内にありません。' };
+}
 return { kind: '見切り・値引きコード（26桁）', detail: '元13桁＋期限MMDDHH（999999=無期限）＋種別2桁（1の位: 1=%引, 2=円引, 3=売価変更）＋値4桁＋C/D。' };
 }
 if (code.length === 24) {
@@ -761,6 +764,22 @@ const rawExpiry = code.slice(13, 19);
 const expiry = rawExpiry === '999999' ? null : `${code.slice(13, 15)}/${code.slice(15, 17)} ${code.slice(17, 19)}時`;
 const flag = code.slice(19, 21);
 const value = Number(code.slice(21, 25)) || null;
+// Fresh-food labels are issued in this same 26-digit form before any
+// markdown: flag 10 with a 0000 markdown value means "no markdown yet"
+// (real Valor label: NON-PLU price 652, expiry 12/28 23:00). It is not
+// a discount label, so surface the embedded NON-PLU price and expiry.
+if (flag === '10' && value === null) {
+return {
+isFreshInstoreCode: true,
+baseJan,
+basePrice,
+price: basePrice,
+priceCdValid: basePrice ? priceCheckDigit4(baseJan.slice(8, 12)) === Number(baseJan[7]) : null,
+expiry,
+markdownFlag: flag,
+markdownPrice: 0
+};
+}
 const unit = flag[1];
 const isPercent = unit === '1';
 const isYenOff = unit === '2';

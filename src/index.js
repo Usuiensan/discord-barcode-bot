@@ -145,6 +145,14 @@ function buildBarcodeInfoFields(jan, makerInfo = null) {
   } else if (decoded?.isTimeBarcode) {
     if (decoded.baseJan) fields.push({ name: '元JAN', value: decoded.baseJan, inline: true });
     if (decoded.expiry) fields.push({ name: '消費期限', value: decoded.expiry, inline: true });
+  } else if (decoded?.isFreshInstoreCode) {
+    if (decoded.baseJan) fields.push({ name: 'インストアコード', value: decoded.baseJan, inline: true });
+    if (decoded.price) {
+      const label = decoded.priceCdValid ? '埋め込み価格（プライスCD一致）' : '埋め込み価格（推定）';
+      fields.push({ name: label, value: `約${decoded.price.toLocaleString('ja-JP')}円`, inline: true });
+    }
+    if (decoded.expiry) fields.push({ name: '消費期限', value: decoded.expiry, inline: true });
+    fields.push({ name: '見切り', value: 'なし', inline: true });
   } else if (decoded?.price) {
     const label = decoded.priceCdValid ? '埋め込み価格（プライスCD一致）' : '埋め込み価格（推定）';
     fields.push({ name: label, value: `約${decoded.price.toLocaleString('ja-JP')}円`, inline: true });
