@@ -37,6 +37,18 @@ assert.equal(extractSnippetPrice('1個あたり ￥19.55 （税込）'), null);
 assert.equal(extractSnippetPrice('価格 19.55円'), null);
 assert.equal(extractSnippetPrice('￥782.00 （税込）'), 782);
 assert.equal(extractPageUnitPrice(candoHtml, '4959512504970'), 110);
+// Non-price amounts before the real price in a snippet are not the price.
+assert.equal(extractSnippetPrice('送料550円 価格 782円（税込）'), 782);
+assert.equal(extractSnippetPrice('500円OFFクーポン 782円'), 782);
+assert.equal(extractSnippetPrice('希望小売価格 1,320円 販売価格 782円'), 782);
+assert.equal(extractSnippetPrice('78円分ポイント還元 782円'), 782);
+// A decimal per-piece amount does not block the real total after it.
+assert.equal(extractSnippetPrice('1個あたり19.55円 1袋782円'), 782);
+// List/reference prices are not adopted as the selling price on a page.
+assert.equal(extractPageUnitPrice('<p>希望小売価格 1320円</p><p>1234567890123</p>', '1234567890123'), null);
+assert.equal(extractPageUnitPrice('<p>希望小売価格 1320円 販売価格 782円</p><p>1234567890123</p>', '1234567890123'), 782);
+// Decimal JSON prices are not truncated to whole yen.
+assert.equal(parseOgProductHtml('<meta property="og:title" content="テスト商品"><script>{"price":19.55}</script><p>1234567890123</p>', '1234567890123', 'https://example.jp/')[0].price, null);
 const hits = parseBraveResults({ web: { results: [{
 title: 'カットガーゼＳ　１０Ｐ | Can★Do',
 url: 'https://ec.cando-web.co.jp/item/4959512504970',
@@ -105,7 +117,7 @@ throw new Error('HTTP 404 for test');
 assert.equal(result.source, 'キャンドゥ');
 assert.equal(result.price.median, 110);
 assert.equal(cache[jan].price.median, 110);
-assert.equal(cache[jan].lookupVersion, 15);
+assert.equal(cache[jan].lookupVersion, 16);
 });
 
 test('parseOgProductHtml rejects generic storefront/SPA shell titles like Rakuten Netsuper', () => {

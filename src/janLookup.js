@@ -1022,8 +1022,8 @@ export function extractPageTaxInfo(html, priceInclTax = null) {
 const text = htmlToText(html).normalize('NFKC');
 let priceExclTax = null;
 const exclPatterns = [
-/(?:本体価格|税抜価格|税別価格|税抜|税別)\s*[:：]?\s*(?:¥|￥)?\s*([0-9,]+)\s*円?/,
-/(?:¥|￥)?\s*([0-9,]+)\s*円\s*[（(]\s*(?:税抜|税別|本体)\s*[）)]/
+/(?:本体価格|税抜価格|税別価格|税抜|税別)\s*[:：]?\s*(?:¥|￥)?\s*([0-9,]+)(?!\.[0-9])\s*円?/,
+/(?:¥|￥)?\s*([0-9,]+)(?!\.[0-9])\s*円\s*[（(]\s*(?:税抜|税別|本体)\s*[）)]/
 ];
 for (const pattern of exclPatterns) {
 const match = text.match(pattern);
@@ -1232,10 +1232,20 @@ export function extractSnippetPrice(text) {
   // Set/lot context without an explicit per-unit price: the visible
   // amount is the lot total, not the JAN item's price.
   if (/1セット\s*\d+\s*(?:個|本|袋|枚)入|セット価格|ケース販売|まとめ買い/.test(normalized)) return null;
-  // Capture decimals whole so 19.55円 is rejected as a decimal amount
-  // instead of matching its 55円 tail.
-  const match = normalized.match(/([0-9][0-9,]*(?:\.[0-9]+)?)\s*円/) || normalized.match(/[¥￥]\s*([0-9][0-9,]*(?:\.[0-9]+)?)/);
-  return match ? validRetailPrice(match[1].replace(/,/g, '')) : null;
+  // Scan amounts in order, capturing decimals whole so 19.55円 is
+  // rejected as a decimal amount instead of matching its 55円 tail,
+  // and skipping amounts that are not the product price (shipping,
+  // list/reference price, coupon/discount, points) when they appear
+  // before the real price in the snippet.
+  for (const match of normalized.matchAll(/(?:[¥￥]\s*)?([0-9][0-9,]*(?:\.[0-9]+)?)\s*円|[¥￥]\s*([0-9][0-9,]*(?:\.[0-9]+)?)/g)) {
+    const before = normalized.slice(Math.max(0, match.index - 14), match.index);
+    const after = normalized.slice(match.index + match[0].length, match.index + match[0].length + 12);
+    if (/(?:送料|希望小売価格|定価|参考価格|通常価格|メーカー希望小売価格)\s*[:：]?\s*$/.test(before)) continue;
+    if (/^\s*(?:OFF|off|引き|割引|クーポン|分ポイント|ポイント)/.test(after)) continue;
+    const price = validRetailPrice((match[1] ?? match[2]).replace(/,/g, ''));
+    if (price) return price;
+  }
+  return null;
 }
 function decodeHtmlEntities(text) {
   return String(text ?? '')
@@ -1266,8 +1276,8 @@ export function extractPageUnitPrice(html, jan) {
   const jsonLdPrice = validRetailPrice(String(html ?? '').match(/"price"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?/)?.[1]);
   if (jsonLdPrice) return jsonLdPrice;
   const normalized = text.normalize('NFKC');
-  const labelled = normalized.match(/価格\s*[:：]?\s*(?:¥|￥)\s*([0-9,]+)\s*(?:円)?\s*[（(]税込[）)]/)
-    || normalized.match(/(?:税込価格|販売価格|価格|売価)\s*[:：]?\s*([0-9,]+)\s*円/);
+  const labelled = normalized.match(/(?<!希望小売|参考|通常)価格\s*[:：]?\s*(?:¥|￥)\s*([0-9,]+)\s*(?:円)?\s*[（(]税込[）)]/)
+    || normalized.match(/(?:税込価格|販売価格|(?<!希望小売|参考|通常)価格|売価)\s*[:：]?\s*([0-9,]+)\s*円/);
   return labelled ? validRetailPrice(labelled[1].replace(/,/g, '')) : null;
 }
 // Monotaro's CDN rejects non-browser user agents with HTTP 403 (verified
@@ -1627,8 +1637,8 @@ export function parseOgProductHtml(html, jan, url) {
   name = name.replace(/^【カインズ】/, '').split(/\s*[-–—|｜]\s*(?:メーカー別|通販|ホームセンター|西友|楽天)/)[0].replace(/\s+/g, ' ').trim();
   if (!name || GENERIC_SITE_TITLE_PATTERN.test(name) || /身近なスーパーがネットスーパーで便利に/.test(name)) return [];
   const priceRaw = text.match(/"final_price"\s*:\s*"?([0-9,.]+)/)?.[1] ||
-    text.match(/"price"\s*:\s*"?([0-9,]+)/)?.[1] ||
-    text.match(/itemprop="price"[^>]*content="([0-9,]+)"/)?.[1] || '';
+    text.match(/"price"\s*:\s*"?([0-9,]+(?:\.[0-9]+)?)/)?.[1] ||
+    text.match(/itemprop="price"[^>]*content="([0-9,]+(?:\.[0-9]+)?)"/)?.[1] || '';
   const price = validRetailPrice(priceRaw.replace(/,/g, '')) || extractPageUnitPrice(html, jan);
   const imageUrl = metaContent(html, 'og:image');
   // SPA/soft-404 shells echo the JAN in og:url/canonical while serving a generic
@@ -2352,7 +2362,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 15,
+    lookupVersion: 16,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2382,7 +2392,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 15,
+lookupVersion: 16,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -2905,7 +2915,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 15 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 16 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -2987,7 +2997,7 @@ if (!result) {
 // the digits is usually an unrelated foreign listing.
 return {
   jan,
-  lookupVersion: 15,
+  lookupVersion: 16,
   name: '書誌情報で特定できませんでした',
   shortName: '書誌情報で特定できませんでした',
   maker: '不明',
