@@ -223,6 +223,9 @@ return (10 - (sum % 10)) % 10;
 export function makerCodeOf(jan) {
 const digits = String(jan?? '');
 if (digits.length === 13) return digits.slice(0, 7);
+// GTIN-14: the first digit is a packaging indicator, not part of the
+// GS1 company prefix (e.g. 04987087042740 -> maker code 4987087).
+if (digits.length === 14) return digits.slice(1, 8);
 if (digits.length === 8) return digits.slice(0, 4);
 return '';
 }
@@ -353,7 +356,10 @@ const GS1_COUNTRIES = [
 export function gs1Country(code) {
 const text = String(code ?? '');
 if (!/^\d{3}/.test(text)) return null;
-const prefix = Number(text.slice(0, 3));
+// GTIN-14 carries a packaging indicator first; the GS1 prefix follows it.
+// Reading 04987087042740 as prefix 049 misreported a Japanese drug as
+// US/Canada (2026-12-29).
+const prefix = Number(text.length === 14 ? text.slice(1, 4) : text.slice(0, 3));
 for (const [from, to, name] of GS1_COUNTRIES) {
 if (prefix >= from && prefix <= to) return name;
 }
@@ -2251,10 +2257,29 @@ return [{ name, price: NaN, brand: '', genericName, productBrand: '', imageUrl: 
 export async function fetchPmdaJan(jan, fetchTextFn = null) {
 const gtin14 = jan.length === 14 ? jan : jan.length === 13 ? '0' + jan : '';
 if (!gtin14) return [];
-await waitPmdaSlot();
 const url = 'https://www.pmda.go.jp/PmdaSearch/rdSearch/01/' + gtin14 + '?user=2';
-const html = fetchTextFn ? await fetchTextFn(url) : await fetchText(url);
-return parsePmdaHtml(html, gtin14, url);
+// PMDA is the only authoritative source for prescription-drug GTINs and
+// its redirect can take several seconds; a single 10s attempt that timed
+// out used to surface as "not found" with no second chance
+// (2026-12-29, (01)04987087042740). Retry transient failures, and for
+// pharmaceutical GTINs (indicator 0/1/2 + 4987) also retry an empty
+// result once in case the redirect landed on the selection page.
+const isDrugGtin = /^[0-2]4987\d{9}$/.test(gtin14);
+let lastError = null;
+let emptyRetried = false;
+for (let attempt = 0; attempt < 3; attempt++) {
+await waitPmdaSlot();
+try {
+const html = fetchTextFn ? await fetchTextFn(url) : await fetchText(url, 20000);
+const hits = parsePmdaHtml(html, gtin14, url);
+if (hits.length > 0 || !isDrugGtin || emptyRetried) return hits;
+emptyRetried = true;
+} catch (error) {
+lastError = error;
+}
+}
+if (lastError) throw lastError;
+return [];
 }
 
 // Fallback maker guess: many Japanese product names start with the maker
@@ -2604,7 +2629,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 19,
+    lookupVersion: 20,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2634,7 +2659,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 19,
+lookupVersion: 20,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -3201,7 +3226,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 19 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 20 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -3292,7 +3317,7 @@ if (!result) {
 // the digits is usually an unrelated foreign listing.
 return {
   jan,
-  lookupVersion: 19,
+  lookupVersion: 20,
   name: '書誌情報で特定できませんでした',
   shortName: '書誌情報で特定できませんでした',
   maker: '不明',
@@ -3308,7 +3333,30 @@ return {
 }
 }
 if (!result && jan.length === 14) {
-if (/^0(45|49)/.test(jan)) {
+if (/^[0-2]4987\d{9}$/.test(jan) && pmdaEnabled) {
+// Pharmaceutical GTIN-14 (調剤 0 / 販売 1 / 元梱 2 + 4987 block): PMDA
+// first, directly on the GTIN-14. The indicator-0 form also matches
+// /^0(45|49)/, so it used to fall into the case-sale JAN path and run
+// the full retail/mall search with PMDA as just one parallel source;
+// when that single PMDA attempt failed, nothing else could identify a
+// prescription drug (2026-12-29, (01)04987087042740 ゾフルーザ).
+const pmdaHits = await fetchPmdaJan(jan, fetchTextFn).catch(() => []);
+result = mergeSourceResults(jan, [{ source: 'PMDA医薬品情報', group: 'official', hits: pmdaHits }]);
+if (result) {
+const body = jan.slice(1, 13);
+result = { ...result, gtin13: body + gs1CheckDigit(body) };
+} else {
+// PMDA miss (e.g. a sales-package code PMDA does not carry): fall
+// back to the inner GTIN-13 search, which also tries the dispensing
+// unit (0 + inner) on PMDA.
+// For indicator 0 the inner search's PMDA query would be the exact
+// GTIN just tried, so skip it; for 1/2 it queries the dispensing
+// unit (0 + inner), which PMDA may carry even when the sales code
+// is absent.
+result = await lookupJan(jan.slice(1), jan[0] === '0' ? { ...options, pmdaEnabled: false } : options);
+if (result && jan[0] !== '0') result = { ...result, jan, gtin13: jan.slice(1) };
+}
+} else if (/^0(45|49)/.test(jan)) {
 // Leading zero is not an indicator: this is a GTIN-13 (e.g. a case
 // sold to consumers under its own JAN) shown in an ITF symbol.
 // Search it as the ordinary 13-digit JAN, with no case-pack lookup.
@@ -3475,7 +3523,7 @@ function markdownLink(label, url) {
 
 export function buildEmbedFields(result, makerInfo = null) {
 const fields = [
-{ name: 'JAN', value: result.jan, inline: true }
+{ name: result.jan.length === 14 ? 'GTIN-14' : 'JAN', value: result.jan, inline: true }
 ];
 if (result.maker && result.maker !== '不明') {
 fields.push({ name: 'ブランド', value: result.maker, inline: true });
@@ -3531,7 +3579,7 @@ footer: result.source + (result.doNotCache ? ' / 価格・画像は未確認' : 
 export function formatJanReply(result) {
 if (!result) return null;
 const lines = [
-`JAN ${result.jan}`,
+`${result.jan.length === 14 ? 'GTIN-14' : 'JAN'} ${result.jan}`,
 `商品名：${result.shortName}`
 ];
 if (result.maker && result.maker !== '不明') lines.push(`ブランド：${result.maker}`);

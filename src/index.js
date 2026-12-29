@@ -113,7 +113,7 @@ function buildBarcodeInfoFields(jan, makerInfo = null) {
   const { ok, expected } = inspectCheckDigit(jan);
 
   const fields = [
-    { name: jan.length > 14 ? 'コード' : 'JAN', value: jan, inline: jan.length <= 14 },
+    { name: jan.length > 14 ? 'コード' : jan.length === 14 ? 'GTIN-14' : 'JAN', value: jan, inline: jan.length <= 14 },
     { name: 'コード種別', value: cls.kind, inline: true },
     { name: 'チェックデジット', value: ok ? '✓ 一致' : '✗ 不一致' + (expected !== null ? `（末尾は ${expected} が正しい）` : ''), inline: true }
   ];
@@ -176,7 +176,7 @@ async function resolveMakerInfo(jan, result, cache) {
   // instead of the company, so they must not be read back.
   const cacheKey = 'owner:v2:' + code;
   if (cache && typeof cache[cacheKey] === 'string') return { code, owner: cache[cacheKey] };
-  const owner = /^(45|49)/.test(jan) ? await fetchMakerOwner(code, config.braveSearchApiKey).catch(() => '') : '';
+  const owner = /^(45|49)/.test(code) ? await fetchMakerOwner(code, config.braveSearchApiKey).catch(() => '') : '';
   if (owner && cache) {
     cache[cacheKey] = owner;
     await saveJanCacheQueued(cache);

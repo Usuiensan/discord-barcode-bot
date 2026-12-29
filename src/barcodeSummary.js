@@ -210,7 +210,7 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
         const cacheKey = 'owner:v2:' + makerCode;
         if (cache && typeof cache[cacheKey] === 'string') {
           makerOwner = cache[cacheKey];
-        } else if (/^(45|49)/.test(makerTarget) && braveToken) {
+        } else if (/^(45|49)/.test(makerCode) && braveToken) {
           makerOwner = await fetchMakerOwnerFn(makerCode, braveToken).catch(() => '');
           if (makerOwner && cache) {
             cache[cacheKey] = makerOwner;
