@@ -1015,6 +1015,33 @@ export function isCaseSaleName(name) {
 return CASE_SALE_PATTERN.test(String(name?? '')) || extractPackCount(name) >= 6;
 }
 
+// A lot listing sells several of the JAN unit itself (x12 bags, a case,
+// a set), so its total must never be shown as the single price. This is
+// narrower than isCaseSaleName: contents packs such as 10本入 or 6缶パック
+// are the JAN sales unit itself and keep their pack total as the price.
+const LOT_SALE_PATTERN =
+/(?:ケース|まとめ買い|[×xXｘ]\s*\d+\s*(?:本|缶|袋|箱|食|個)(?!\s*入)|パック\s*[×xXｘ]\s*\d+|\d+\s*(?:本|缶|袋|箱|食|個)\s*セット)/;
+
+export function isLotSaleName(name) {
+return LOT_SALE_PATTERN.test(String(name ?? '').normalize('NFKC'));
+}
+
+function lotUnitPrice(hits, packCount, total) {
+if (!(packCount > 1) || !Number.isFinite(total)) return null;
+// 24+ packs were already treated as a case even without a lot marker
+// (e.g. 24本入 drinks); keep that, and add explicit lots of any size.
+if (packCount < 24 && !hits.some((hit) => isLotSaleName(hit.name))) return null;
+return Math.round(total / packCount);
+}
+
+// The price of one JAN unit: for a lot-only result that is the derived
+// per-unit figure, never the lot total.
+export function singleUnitPrice(price) {
+if (!price) return null;
+if (!price.singleOnly && Number.isFinite(price.unitPrice) && price.unitPrice > 0) return price.unitPrice;
+return Number.isFinite(price.median) ? price.median : null;
+}
+
 const USED_ITEM_PATTERN = /(?:中古|\bUSED\b|ジャンク|再生品|リファービッシュ|訳あり中古)/i;
 
 export function isUsedItemName(name) {
@@ -1135,7 +1162,7 @@ count: dominant.hits.length,
 singleOnly: false,
 packCount,
 packUnit,
-unitPrice: packCount >= 24? Math.round(median / packCount): null
+unitPrice: lotUnitPrice(dominant.hits, packCount, median)
 };
 }
 
@@ -2153,7 +2180,7 @@ function majorityBrandFromHits(hits) {
   return topBrand && (topBrand[1] >= 2 || hits.length <= 2) ? topBrand[0] : '';
 }
 
-function summarizeCluster(targetHits, { singleOnly, packCount, packUnit, source = '', defaultTaxRate = null }) {
+function summarizeCluster(targetHits, { singleOnly, packCount, packUnit, source = '', defaultTaxRate = null, lotHits = null }) {
   const prices = targetHits.map((hit) => hit.price);
   const med = medianOf(prices);
   const inliers = targetHits.filter((hit) => hit.price >= med * 0.7 && hit.price <= med * 1.3);
@@ -2208,7 +2235,7 @@ function summarizeCluster(targetHits, { singleOnly, packCount, packUnit, source 
     singleOnly,
     packCount,
     packUnit,
-    unitPrice: packCount >= 24 ? Math.round(displayPrice / packCount) : null,
+    unitPrice: lotUnitPrice(lotHits ?? targetHits, packCount, displayPrice),
     taxRate,
     priceExclTax,
     source
@@ -2242,7 +2269,8 @@ export function summarizeIntegratedPrices(hits, options = {}) {
     packCount: dominant.packInfo.count,
     packUnit: dominant.packInfo.unit || '本',
     source,
-    defaultTaxRate
+    defaultTaxRate,
+    lotHits: dominant.hits
   });
 }
 
@@ -2452,7 +2480,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 17,
+    lookupVersion: 18,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2482,7 +2510,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 17,
+lookupVersion: 18,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -3049,7 +3077,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 17 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 18 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -3140,7 +3168,7 @@ if (!result) {
 // the digits is usually an unrelated foreign listing.
 return {
   jan,
-  lookupVersion: 17,
+  lookupVersion: 18,
   name: '書誌情報で特定できませんでした',
   shortName: '書誌情報で特定できませんでした',
   maker: '不明',
@@ -3275,10 +3303,22 @@ const amountText = price.taxRate && Number.isFinite(price.priceExclTax)
   ? `税抜${approx}${price.priceExclTax.toLocaleString('ja-JP')}円 / 税込${approx}${price.median.toLocaleString('ja-JP')}円（${taxBadge}${price.count > 1 ? '・参考' : ''}）`
   : `約${price.median.toLocaleString('ja-JP')}円（税込・参考）`;
 
+// Pack label for a non-single total: a lot shows its per-unit figure, a
+// contents pack (10本入, 6缶パック) shows what pack the total buys. A
+// non-single total must never be printed bare, or a 12-bag case total
+// reads as the single price (2026-12-29, JAN 4901046963037).
+const packLabel = price.singleOnly
+  ? ''
+  : price.unitPrice
+    ? `${price.packCount}${price.packUnit || '本'}ケース（1${price.packUnit || '本'}あたり約${price.unitPrice.toLocaleString('ja-JP')}円）`
+    : price.packCount > 1
+      ? `${price.packCount}${price.packUnit || '本'}入`
+      : 'ケース販売';
+
 if (isUsed) {
   const detail = price.count > 1
-    ? `${source ? source + ' ' : ''}${price.count}件${price.rounded ? '平均' : 'の中央値'}（${range}）`
-    : `${source ? source + ' ' : ''}1件`;
+    ? `${source ? source + ' ' : ''}${packLabel ? packLabel + ' ' : ''}${price.count}件${price.rounded ? '平均' : 'の中央値'}（${range}）`
+    : `${source ? source + ' ' : ''}${packLabel ? packLabel + ' ' : ''}1件`;
   return `中古：${amountText} ${detail}`.trim();
 }
 
@@ -3293,7 +3333,7 @@ if (price.unitPrice) {
   const unit = price.packUnit || '本';
   return `${amountText} ${source} ${price.packCount}${unit}ケース${price.count}件${statLabel}（1${unit}あたり約${price.unitPrice.toLocaleString('ja-JP')}円）`.trim();
 }
-return `${amountText} ${source} ${price.count}件${statLabel}（${range}）`.trim();
+return `${amountText} ${source} ${packLabel}${price.count}件${statLabel}（${range}）`.trim();
 }
 
 export function priceText(result) {

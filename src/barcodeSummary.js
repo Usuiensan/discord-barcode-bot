@@ -11,7 +11,8 @@ import {
   lookupJan,
   makerCodeOf,
   parseJanCodes,
-  priceText
+  priceText,
+  singleUnitPrice
 } from './janLookup.js';
 
 export const SHEET_FULL_HEADERS = [
@@ -222,7 +223,7 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
   const makerCodeText = makerCode ? (makerOwner ? `${makerCode}（${makerOwner}）` : makerCode) : '';
 
   // Compute discount, price, name, detailNote, source
-  const marketPrice = result?.price?.median ?? null;
+  const marketPrice = singleUnitPrice(result?.price);
   const discountText = decoded?.isDiscountLabel
     ? formatDiscountSummary(decoded, marketPrice) + (decoded.estimated ? '（推定）' : '')
     : '';
@@ -261,7 +262,7 @@ export async function resolveBarcodeSummary(rawCode, options = {}) {
     }
     if (!source) source = 'バーコード内蔵';
   } else if (result) {
-    amount = result.price?.median ?? magazine?.price ?? decoded?.price ?? null;
+    amount = singleUnitPrice(result.price) ?? magazine?.price ?? decoded?.price ?? null;
     priceNote = result.price
       ? priceText(result)
       : magazine?.price

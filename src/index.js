@@ -31,7 +31,8 @@ import {
   lookupReactionEmoji,
   makerCodeOf,
   parseJanCodes,
-  saveJanCache
+  saveJanCache,
+  singleUnitPrice
 } from './janLookup.js';
 import { collectImageBarcodeCodes, isImageAttachment, mergeBarcodeInputs } from './imageBarcode.js';
 import { buildPrintQueueMessage } from './printQueueFormatter.js';
@@ -260,7 +261,7 @@ async function processBarcodeLookup(message, parsed) {
     .setFooter({ text: data.footer });
 
   if (discount?.isDiscountLabel) {
-    embed.addFields({ name: discount.discountKind ?? '値引き', value: formatDiscountSummary(discount, result.price?.median), inline: true });
+    embed.addFields({ name: discount.discountKind ?? '値引き', value: formatDiscountSummary(discount, singleUnitPrice(result.price)), inline: true });
   }
   if (data.description) embed.setDescription(data.description);
   if (data.imageUrl) embed.setImage(data.imageUrl);
