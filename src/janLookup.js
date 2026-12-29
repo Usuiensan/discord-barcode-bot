@@ -1515,12 +1515,14 @@ export function extractPageUnitPrice(html, jan) {
   return labelled ? validRetailPrice(labelled[1].replace(/,/g, '')) : null;
 }
 // Monotaro's CDN rejects non-browser user agents with HTTP 403 (verified
-// 2026-12-26 from GCP), so its fetcher sends a browser UA like the other
-// personal-use helpers. Request volume stays at one search per lookup.
+// 2026-12-26 from GCP), and Askul started returning 403 from GCP on
+// 2026-12-29 while the same code worked from CT100, so both fetchers send
+// a browser UA like the other personal-use helpers. Request volume stays
+// at one search per lookup.
 const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 async function fetchTextLimited(url, fetchTextFn = null, maxBytes = 1000000, extraHeaders = {}) {
   if (fetchTextFn) {
-    const text = await fetchTextFn(url);
+    const text = await fetchTextFn(url, extraHeaders);
     return String(text ?? '').slice(0, maxBytes);
   }
   const parsed = new URL(url);
@@ -1767,13 +1769,14 @@ export async function fetchWattsJan(jan, fetchTextFn = null) {
 export async function fetchAskulJan(jan, fetchTextFn = null) {
   if (jan.length !== 13) return [];
   await waitRetailSlots.askul();
+  const headers = { 'User-Agent': BROWSER_USER_AGENT, 'Accept-Language': 'ja' };
   const searchUrl = 'https://www.askul.co.jp/ksearch/?fluxSearch=ON&searchWord=' + encodeURIComponent(jan);
-  const codes = parseAskulSearchHtml(await fetchTextLimited(searchUrl, fetchTextFn)).slice(0, 5);
+  const codes = parseAskulSearchHtml(await fetchTextLimited(searchUrl, fetchTextFn, 1000000, headers)).slice(0, 5);
   const hits = [];
   for (const code of codes) {
     const url = 'https://www.askul.co.jp/p/' + code + '/';
     try {
-      hits.push(...parseAskulProductHtml(await fetchTextLimited(url, fetchTextFn), jan, url));
+      hits.push(...parseAskulProductHtml(await fetchTextLimited(url, fetchTextFn, 1000000, headers), jan, url));
     } catch {
       // One failing product page (timeout, oversize, 404) must not discard
       // the hits already collected from the other candidates.
@@ -2629,7 +2632,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 20,
+    lookupVersion: 21,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2659,7 +2662,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 20,
+lookupVersion: 21,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -3226,7 +3229,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 20 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 21 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -3318,7 +3321,7 @@ if (!result) {
 // the digits is usually an unrelated foreign listing.
 return {
   jan,
-  lookupVersion: 20,
+  lookupVersion: 21,
   name: '書誌情報で特定できませんでした',
   shortName: '書誌情報で特定できませんでした',
   maker: '不明',

@@ -118,7 +118,7 @@ throw new Error('HTTP 404 for test');
 assert.equal(result.source, 'キャンドゥ');
 assert.equal(result.price.median, 110);
 assert.equal(cache[jan].price.median, 110);
-assert.equal(cache[jan].lookupVersion, 20);
+assert.equal(cache[jan].lookupVersion, 21);
 });
 
 test('parseOgProductHtml rejects generic storefront/SPA shell titles like Rakuten Netsuper', () => {

@@ -119,3 +119,16 @@ test('mall price is not cached when Askul fails transiently', async () => {
   assert.equal(result.price.median, 7514);
   assert.equal(result.lookupVersion, undefined);
 });
+
+test('askul fetch sends a browser user agent', async () => {
+  const { fetchAskulJan } = await import('../src/janLookup.js');
+  const seen = [];
+  const hits = await fetchAskulJan('4582465653138', async (url, headers) => {
+    seen.push([url, headers]);
+    if (url.includes('/ksearch/')) return '<script>TRYLION_SEARCH.Env.PAGE = {"itemIdList":["2926749"]}</script>';
+    return '<html><head><title>リップルカップ ブラック 12オンス 1袋（40個入）ファーストレイト 紙コップ - アスクル</title></head><body><p>販売単位 1袋（40個入） 価格 ￥782（税込）</p><p>メーカー：ファーストレイト ／JANコード：4582465653138</p></body></html>';
+  });
+  assert.equal(seen.length, 2);
+  for (const [, headers] of seen) assert.match(headers['User-Agent'], /^Mozilla\/5\.0/);
+  assert.equal(hits[0].price, 782);
+});
