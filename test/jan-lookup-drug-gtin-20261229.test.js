@@ -98,3 +98,24 @@ test('GTIN-14 country and maker code skip the packaging indicator', () => {
   assert.equal(fields[0].name, 'GTIN-14');
   assert.equal(fields[0].value, '04987087042740');
 });
+
+test('mall price is not cached when Askul fails transiently', async () => {
+  const jan = '4582465653138';
+  const result = await lookupJan(jan, {
+    yahooAppId: 'test',
+    retailEnabled: true,
+    aeonEnabled: false,
+    fetchTextFn: async (url) => {
+      if (url.includes('askul.co.jp')) throw new Error('HTTP 403 for www.askul.co.jp');
+      return '<html></html>';
+    },
+    fetchJsonFn: async (url) => {
+      if (url.includes('shopping.yahooapis.jp')) {
+        return { hits: [{ name: 'リップルカップ 12オンス 黒 40個', price: 7514, janCode: jan, brand: { name: 'ファーストレイト' } }] };
+      }
+      return {};
+    }
+  });
+  assert.equal(result.price.median, 7514);
+  assert.equal(result.lookupVersion, undefined);
+});

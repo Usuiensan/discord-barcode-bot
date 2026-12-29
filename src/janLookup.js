@@ -3304,6 +3304,7 @@ if (famimaFf && retailEnabled) {
 if (jan.length === 20 || jan.length === 22 || jan.length === 24 || jan.length === 26 || isDiscountCode8(jan) || (jan.length === 13 && jan.startsWith('192')) || classifyJanCode(jan).kind.includes('インストア')) return null;
 
 let retailTransientError = false;
+let preferredRetailTransientError = false;
 const isIsbn = jan.length === 13 && (jan.startsWith('978') || jan.startsWith('979'));
 if (isIsbn) {
 const openBdHits = await fetchOpenBdJan(jan, fetchJsonFn).catch(() => []);
@@ -3418,7 +3419,14 @@ const [
   aeonEnabled ? fetchAeonHokkaidoJan(jan, fetchTextFn).catch(() => []) : [],
   Promise.all(retailFetchers.map(async ([source, fetcher]) => {
     try { return { source, group: 'retail', hits: await fetcher(jan, fetchTextFn) }; }
-    catch { retailTransientError = true; return { source, group: 'retail', hits: [] }; }
+    catch {
+      retailTransientError = true;
+      // Askul/Monotaro outrank the malls; if one of them failed
+      // transiently (e.g. Askul HTTP 403 from GCP, 2026-12-29), a mall
+      // price adopted in its place must not be cached as final.
+      if (source === 'アスクル' || source === 'モノタロウ') preferredRetailTransientError = true;
+      return { source, group: 'retail', hits: [] };
+    }
   })),
   yahooAppId ? fetchYahooJan(jan, yahooAppId, fetchJsonFn).catch(() => []) : [],
   rakutenAppId ? fetchRakutenJan(jan, rakutenAppId, fetchJsonFn).catch(() => []) : [],
@@ -3452,7 +3460,10 @@ if (!result?.price && retailEnabled && jan.length === 13 && braveHitsRaw.length 
   } catch { retailTransientError = true; }
 }
 }
-if (result && !result.price && retailTransientError) delete result.lookupVersion;
+if (result && retailTransientError && (!result.price
+  || (preferredRetailTransientError && /Yahoo|楽天|Brave/.test(result.price?.source ?? '')))) {
+  delete result.lookupVersion;
+}
 if (result && options.drugPriceIndex && !result.drugPrice) {
 const entry = findDrugPrice(options.drugPriceIndex, { gtin: jan, name: result.name });
 if (entry) result = { ...result, drugPrice: entry };
