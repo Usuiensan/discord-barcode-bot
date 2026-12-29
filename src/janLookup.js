@@ -8,9 +8,6 @@ import { drugPriceText, findDrugPrice } from './drugPrice.js';
 // API (no key; exact-code product database). Results are cached to a JSON
 // file so repeat lookups are instant and the free API quotas are not burned.
 
-const CASE_SALE_PATTERN =
-/(?:[×xXｘ]\s*\d+|\d+\s*(?:本|個|袋|缶|箱|枚|パック)\s*(?:入り?|セット)|\d+本セット|ケース|まとめ買い|業務用)/;
-
 const PROMO_PHRASES = [
 '送料無料', '送料込み', '期間限定', '数量限定', 'お買い得', 'ポイント消化',
 'あす楽', '即日発送', '新品', '未開封', '正規品', '国内正規品'
@@ -985,61 +982,176 @@ return cleaned.replace(/ /g, (m, offset, str) =>
   /[0-9０-９]/.test(str[offset - 1] || '') && /[0-9０-９]/.test(str[offset + 1] || '') ? ' ' : '');
 }
 
+// Pack / lot detection (audited 2026-12-29 after JAN 4901046963037 showed
+// a 12-bag case total as the single price). Two different things share
+// count-like names and must not be conflated:
+// - a LOT sells several of the JAN unit itself (x12袋, 12袋セット, 2セット,
+//   12個組, 1ダース, pack of 12, ...): its total is never the single
+//   price, so it is labelled as a case with a per-unit figure.
+// - a CONTENTS pack is the JAN sales unit itself (10本入, 6缶パック,
+//   100枚入, 5g×32袋のティーバッグ): its total is the price, labelled
+//   with what pack it buys.
+// Candidates are tiered (3 = explicit lot, 2 = contents/bare pack) so an
+// explicit lot count beats a contents count in the same name
+// (10本入×6箱 is 6 boxes, not 60 sticks; 32パック×12袋 is 12 bags,
+// not 384 packs).
+
+const LOT_UNIT_PATTERN = '本|缶|袋|箱|食|個|枚|包|巻|冊|点|組|パック|つ|錠|粒|杯|玉|束|連|ロール|セット';
+
+function kanjiNumeralToNumber(text) {
+  const digits = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  if (!text.includes('十')) return digits[text] ?? null;
+  const [tens, ones] = text.split('十');
+  const tensValue = tens === '' ? 1 : digits[tens];
+  const onesValue = ones === '' ? 0 : digits[ones];
+  if (tensValue == null || onesValue == null) return null;
+  return tensValue * 10 + onesValue;
+}
+
+function normalizePackName(name) {
+  let text = String(name ?? '').normalize('NFKC');
+  // Kanji numerals in lot counts (二個セット, 十二袋セット) -> digits.
+  text = text.replace(
+    new RegExp(`([一二三四五六七八九十]+)(?=\\s*(?:${LOT_UNIT_PATTERN})(?:セット|組|入り?|パック))`, 'g'),
+    (match) => String(kanjiNumeralToNumber(match) ?? match)
+  );
+  // Purchase conditions are not lot counts (24本以上で送料無料 is a
+  // single-bottle price with a free-shipping threshold, not a 24 case).
+  text = text.replace(
+    /\d+\s*(?:本|缶|袋|箱|食|個|枚|パック)?\s*(?:以上|から|未満)(?:で|の)?(?:送料無料|送料|購入|割引|お得|ポイント)/g,
+    ' '
+  );
+  text = text.replace(/\d+\s*(?:個|本|袋|缶|箱)\s*(?:買うと|購入で)/g, ' ');
+  // Small sachets inside one JAN unit (5g×32袋 tea bags, 2g×30本 sticks)
+  // are contents, not a 32-bag lot. Larger capacity x count (272g×7個,
+  // 500ml×24本) stays a lot.
+  text = text.replace(
+    /(\d+(?:\.\d+)?)\s*(?:g|ml)\s*[×xX]\s*\d+\s*(?:P|袋|本|個|包|枚|缶)?(?!\s*(?:セット|ケース))/gi,
+    (match, capacity) => (Number(capacity) <= 10 ? ' ' : match)
+  );
+  text = text.replace(
+    new RegExp(`(\\d+)\\s*[〜~～-]\\s*\\d+\\s*(${LOT_UNIT_PATTERN})`, 'g'),
+    '$1$2'
+  );
+  return text;
+}
+
+function packInfoInternal(name) {
+  const text = normalizePackName(name);
+  const candidates = [];
+  const add = (count, unit, tier) => {
+    const value = Number(count);
+    if (Number.isFinite(value) && value > 1) candidates.push({ count: value, unit: unit || '個', tier });
+  };
+
+  // Multiplication: contents x lot (10本入×6箱, 32パック×12袋, 5食×4袋)
+  // counts the lot side; JAN-unit x container/bare (6缶パック×4,
+  // 12袋×2箱) counts total JAN units.
+  for (const match of text.matchAll(
+    new RegExp(`(\\d+)\\s*(${LOT_UNIT_PATTERN})\\s*(パック|入り?|セット|組)?\\s*[×xX]\\s*(\\d+)\\s*(${LOT_UNIT_PATTERN}|ケース)?`, 'g')
+  )) {
+    const [, firstCount, firstUnit, suffix, secondCount, secondUnit] = match;
+    const contentsFirst = Boolean(suffix && suffix.startsWith('入'))
+      || ['パック', '食', '枚', '包', '組', '錠', '粒', '巻', '冊', '点', 'つ', '杯', '玉', '束', '連', 'ロール'].includes(firstUnit);
+    if (contentsFirst) {
+      add(secondCount, secondUnit && secondUnit !== 'ケース' ? secondUnit : '個', 3);
+    } else {
+      add(Number(firstCount) * Number(secondCount), firstUnit, 3);
+    }
+  }
+  // Explicit lot forms.
+  for (const match of text.matchAll(new RegExp(`[×xX]\\s*(\\d+)\\s*(${LOT_UNIT_PATTERN})(?!\\s*入)`, 'g'))) {
+    add(match[1], match[2], 3);
+  }
+  for (const match of text.matchAll(/[×xX]\s*(\d+)(?!\d)(?!\s*(?:ml|g|kg|cc|cm|mm|L|P|本|缶|袋|箱|食|個|枚|包|巻|冊|点|組|パック|つ|錠|粒|杯|玉|束|連|ロール))/gi)) {
+    add(match[1], '個', 3); // bare multiplier: 商品 ×12, 500ml×24
+  }
+  for (const match of text.matchAll(new RegExp(`(\\d+)\\s*(${LOT_UNIT_PATTERN})\\s*(?:セット|組)`, 'g'))) {
+    add(match[1], match[2], 3);
+  }
+  for (const match of text.matchAll(/(\d+)\s*セット/g)) add(match[1], 'セット', 3);
+  for (const match of text.matchAll(/(?<![本缶袋箱食個枚包])(\d+)\s*パック(?!\s*[×xX])/g)) {
+    add(match[1], 'パック', 3); // お得な3パック (but not 6缶パック)
+  }
+  if (/半ダース/.test(text)) add(6, '個', 3);
+  for (const match of text.matchAll(/(\d+(?:\.\d+)?)\s*ダース/g)) add(Number(match[1]) * 12, '個', 3);
+  for (const match of text.matchAll(/(?:pack|case|set)\s+of\s+(\d+)/gi)) add(match[1], '個', 3);
+  for (const match of text.matchAll(/(\d+)\s*-\s*pack\b/gi)) add(match[1], '個', 3);
+  for (const match of text.matchAll(/(\d+)\s+pack\b/gi)) add(match[1], '個', 3);
+  for (const match of text.matchAll(/(?:選べる|よりどり|選り取り)\s*(\d+)\s*(個|本|袋|缶|箱|点)/g)) {
+    add(match[1], match[2], 3);
+  }
+  for (const match of text.matchAll(/(\d+)\s*(個|点|本)\s*(?:選べる|よりどり)/g)) add(match[1], match[2], 3);
+  for (const match of text.matchAll(new RegExp(`入数\\s*[:：]?\\s*(\\d+)\\s*(${LOT_UNIT_PATTERN})?`, 'g'))) {
+    add(match[1], match[2] || '個', 3);
+  }
+  for (const match of text.matchAll(/(\d+)\s*入り?\s*(?:ケース|箱)/g)) add(match[1], '個', 3);
+  for (const match of text.matchAll(/(?:ケース|箱)\s*[（(]\s*(\d+)\s*入り?/g)) add(match[1], '個', 3);
+  for (const match of text.matchAll(/(\d+)\s*(本|缶|袋|個)\s*[/／]\s*(?:箱|ケース)/g)) {
+    add(match[1], match[2], 3);
+  }
+
+  // Contents packs and bare counts (10本入, 6缶パック, 24本, 100枚入).
+  for (const match of text.matchAll(/(\d+)\s*(本|缶|袋|箱|パック|食)\s*(?:パック|入り?)?(?!\s*(?:以上|から|未満))/g)) {
+    add(match[1], match[2], 2);
+  }
+  for (const match of text.matchAll(/(\d+)\s*個\s*入り?/g)) add(match[1], '個', 2);
+  for (const match of text.matchAll(/(\d+)\s*(枚|巻|冊)\s*入り?/g)) add(match[1], match[2], 2);
+
+  if (candidates.length === 0) return { count: 1, unit: '本', tier: 0 };
+  candidates.sort((a, b) => b.tier - a.tier || b.count - a.count);
+  return candidates[0];
+}
+
 export function extractPackInfo(name) {
-const normalized = String(name?? '').normalize('NFKC');
-let best = { count: 1, unit: '本' };
-for (const match of normalized.matchAll(/(\d+)\s*(本|缶|袋|箱|パック|食)\s*(?:パック|入り?)?\s*[×xX]\s*(\d+)(?!\s*(?:ml|mL|g|kg|L))/g)) {
-const count = Number(match[1]) * Number(match[3]);
-if (Number.isFinite(count) && count > best.count) best = { count, unit: match[2] };
-}
-const patterns = [
-/[×xX]\s*(\d+)\s*(本|缶|袋|箱|パック|食|個)/g,
-/(\d+)\s*(本|缶|袋|箱|パック|食)/g,
-/(\d+)\s*個\s*(?:セット|入り?)/g
-];
-for (const pattern of patterns) {
-for (const match of normalized.matchAll(pattern)) {
-const count = Number(match[1]);
-const unit = match[2] || '個';
-if (Number.isFinite(count) && count > best.count) best = { count, unit };
-}
-}
-return best;
+  const { count, unit } = packInfoInternal(name);
+  return { count, unit };
 }
 
 export function extractPackCount(name) {
-return extractPackInfo(name).count;
+  return extractPackInfo(name).count;
+}
+
+// Lot markers that carry no count of their own. Plain ケース is not one:
+// スマホケース is a single product, not a case sale.
+const COUNTLESS_LOT_PATTERN =
+  /(?:まとめ買い|ケース\s*(?:販売|単位|売り|入り)|1\s*ケース|\d+\s*(?:本|缶|袋|箱|個)\s*入り?\s*ケース|ケース\s*[（(]\s*\d+|(?:ml|g|kg|L)\s*ケース(?=[\s　（(]|$))/i;
+
+export function isLotSaleName(name) {
+  const text = normalizePackName(name);
+  if (packInfoInternal(name).tier >= 3) return true;
+  if (COUNTLESS_LOT_PATTERN.test(text)) return true;
+  // 業務用12本 is a lot; 業務用1kg alone is just a big single pack.
+  if (/業務用/.test(text) && packInfoInternal(name).count > 1) return true;
+  return false;
 }
 
 export function isCaseSaleName(name) {
-return CASE_SALE_PATTERN.test(String(name?? '')) || extractPackCount(name) >= 6;
+  // Any counted pack/lot (contents or lot) is not a bare single, and
+  // countless lot markers (ケース販売, まとめ買い) are not singles either.
+  return packInfoInternal(name).count > 1 || isLotSaleName(name);
 }
 
-// A lot listing sells several of the JAN unit itself (x12 bags, a case,
-// a set), so its total must never be shown as the single price. This is
-// narrower than isCaseSaleName: contents packs such as 10本入 or 6缶パック
-// are the JAN sales unit itself and keep their pack total as the price.
-const LOT_SALE_PATTERN =
-/(?:ケース|まとめ買い|[×xXｘ]\s*\d+\s*(?:本|缶|袋|箱|食|個)(?!\s*入)|パック\s*[×xXｘ]\s*\d+|\d+\s*(?:本|缶|袋|箱|食|個)\s*セット)/;
-
-export function isLotSaleName(name) {
-return LOT_SALE_PATTERN.test(String(name ?? '').normalize('NFKC'));
-}
-
-function lotUnitPrice(hits, packCount, total) {
-if (!(packCount > 1) || !Number.isFinite(total)) return null;
-// 24+ packs were already treated as a case even without a lot marker
-// (e.g. 24本入 drinks); keep that, and add explicit lots of any size.
-if (packCount < 24 && !hits.some((hit) => isLotSaleName(hit.name))) return null;
-return Math.round(total / packCount);
+function lotUnitPrice(hits, packCount, total, packUnit = '') {
+  if (!(packCount > 1) || !Number.isFinite(total)) return null;
+  if (hits.some((hit) => isLotSaleName(hit.name))) return Math.round(total / packCount);
+  // 24+ drink/food packs were already treated as a case even without a
+  // lot marker (24本入); contents units like 100枚入 must not divide.
+  if (packCount >= 24 && ['本', '缶', '袋', '箱', '個', '食', 'パック'].includes(packUnit)) {
+    return Math.round(total / packCount);
+  }
+  return null;
 }
 
 // The price of one JAN unit: for a lot-only result that is the derived
-// per-unit figure, never the lot total.
+// per-unit figure, never the lot total. A lot whose count is unknown
+// (ケース販売 with no 入数) has no derivable unit price: return null
+// rather than letting the lot total into CSV amounts / discount bases.
 export function singleUnitPrice(price) {
-if (!price) return null;
-if (!price.singleOnly && Number.isFinite(price.unitPrice) && price.unitPrice > 0) return price.unitPrice;
-return Number.isFinite(price.median) ? price.median : null;
+  if (!price) return null;
+  if (!price.singleOnly && Number.isFinite(price.unitPrice) && price.unitPrice > 0) return price.unitPrice;
+  if (price.lotUnknown) return null;
+  return Number.isFinite(price.median) ? price.median : null;
 }
 
 const USED_ITEM_PATTERN = /(?:中古|\bUSED\b|ジャンク|再生品|リファービッシュ|訳あり中古)/i;
@@ -1125,6 +1237,24 @@ const mid = Math.floor(sorted.length / 2);
 return sorted.length % 2 === 1? sorted[mid]: Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 }
 
+// Smallest pack group wins (a 6-can pack JAN keeps its price over the
+// 24-can case); contents packs beat lots at the same count, and groups
+// are split by unit so 6缶パック and ×6箱 never mix into one median.
+function dominantPackGroup(hits) {
+  const groups = new Map();
+  for (const hit of hits) {
+    const packInfo = packInfoInternal(hit.name);
+    const key = `${packInfo.count}:${packInfo.unit}`;
+    const group = groups.get(key) || { packInfo, hits: [], tier: packInfo.tier };
+    group.tier = Math.min(group.tier, packInfo.tier);
+    group.hits.push(hit);
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort(
+    (a, b) => a.packInfo.count - b.packInfo.count || a.tier - b.tier
+  )[0];
+}
+
 export function summarizePrices(hits) {
 const all = hits.filter((hit) => validRetailPrice(hit.price) !== null);
 if (all.length === 0) return null;
@@ -1142,18 +1272,12 @@ packUnit: '本',
 unitPrice: null
 };
 }
-const groups = new Map();
-for (const hit of all) {
-const packInfo = extractPackInfo(hit.name);
-const group = groups.get(packInfo.count) || { packInfo, hits: [] };
-group.hits.push(hit);
-groups.set(packInfo.count, group);
-}
-const dominant = [...groups.values()].sort((a, b) => a.packInfo.count - b.packInfo.count)[0];
+const dominant = dominantPackGroup(all);
 const prices = dominant.hits.map((hit) => hit.price);
 const packCount = dominant.packInfo.count;
 const packUnit = dominant.packInfo.unit || '本';
 const median = medianOf(prices);
+const unitPrice = lotUnitPrice(dominant.hits, packCount, median, packUnit);
 return {
 median,
 min: Math.min(...prices),
@@ -1162,7 +1286,10 @@ count: dominant.hits.length,
 singleOnly: false,
 packCount,
 packUnit,
-unitPrice: lotUnitPrice(dominant.hits, packCount, median)
+unitPrice,
+...(packCount <= 1 && !unitPrice && dominant.hits.some((hit) => isLotSaleName(hit.name))
+  ? { lotUnknown: true }
+  : {})
 };
 }
 
@@ -2235,7 +2362,11 @@ function summarizeCluster(targetHits, { singleOnly, packCount, packUnit, source 
     singleOnly,
     packCount,
     packUnit,
-    unitPrice: lotUnitPrice(lotHits ?? targetHits, packCount, displayPrice),
+    unitPrice: lotUnitPrice(lotHits ?? targetHits, packCount, displayPrice, packUnit),
+    ...(!singleOnly && packCount <= 1
+      && (lotHits ?? targetHits).some((hit) => isLotSaleName(hit.name))
+      ? { lotUnknown: true }
+      : {}),
     taxRate,
     priceExclTax,
     source
@@ -2256,14 +2387,7 @@ export function summarizeIntegratedPrices(hits, options = {}) {
     return summarizeCluster(singles, { singleOnly: true, packCount: 1, packUnit: '本', source, defaultTaxRate });
   }
   if (singlesOnly) return null;
-  const groups = new Map();
-  for (const hit of all) {
-    const packInfo = extractPackInfo(hit.name);
-    const group = groups.get(packInfo.count) || { packInfo, hits: [] };
-    group.hits.push(hit);
-    groups.set(packInfo.count, group);
-  }
-  const dominant = [...groups.values()].sort((a, b) => a.packInfo.count - b.packInfo.count)[0];
+  const dominant = dominantPackGroup(all);
   return summarizeCluster(dominant.hits, {
     singleOnly: false,
     packCount: dominant.packInfo.count,
@@ -2480,7 +2604,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 18,
+    lookupVersion: 19,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2510,7 +2634,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 18,
+lookupVersion: 19,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -3077,7 +3201,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 18 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 19 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -3168,7 +3292,7 @@ if (!result) {
 // the digits is usually an unrelated foreign listing.
 return {
   jan,
-  lookupVersion: 18,
+  lookupVersion: 19,
   name: '書誌情報で特定できませんでした',
   shortName: '書誌情報で特定できませんでした',
   maker: '不明',
