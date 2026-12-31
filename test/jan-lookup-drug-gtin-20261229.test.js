@@ -121,7 +121,9 @@ test('mall price is not cached when Askul fails transiently', async () => {
 });
 
 test('askul fetch sends a browser user agent', async () => {
-  const { fetchAskulJan } = await import('../src/janLookup.js');
+  const { fetchAskulJan, resetRetailCooldownForTests } = await import('../src/janLookup.js');
+  // The previous test mocked an Askul 403, which now starts a cooldown.
+  resetRetailCooldownForTests();
   const seen = [];
   const hits = await fetchAskulJan('4582465653138', async (url, headers) => {
     seen.push([url, headers]);

@@ -1520,6 +1520,43 @@ export function extractPageUnitPrice(html, jan) {
 // a browser UA like the other personal-use helpers. Request volume stays
 // at one search per lookup.
 const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+// Observability + 403 cooldown for the preferred retailers (2026-12-31).
+// Before this, a source failure was swallowed with no record of whether it
+// was HTTP 403, a timeout, or a parse miss, and every lookup re-hit a
+// blocking site, which can only extend the restriction. On HTTP 403/429
+// the source is rested for a cooldown and lookups fail fast (still marked
+// transient, so mall prices are not cached as final).
+export const RETAIL_COOLDOWN_MS = 30 * 60 * 1000;
+const retailCooldownUntil = new Map();
+export function classifySourceError(error) {
+  const message = String(error?.message ?? error ?? '');
+  const http = message.match(/HTTP (\d{3})/);
+  if (http) return 'http-' + http[1];
+  if (/cooldown/i.test(message)) return 'cooldown';
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timed? ?out|aborted/i.test(message)) return 'timeout';
+  if (/too large|cross-host|unsupported protocol/i.test(message)) return 'fetch-error';
+  return 'error';
+}
+export function retailCooldownRemainingMs(source, now = Date.now()) {
+  return Math.max(0, (retailCooldownUntil.get(source) ?? 0) - now);
+}
+export function noteRetailSourceError(source, error, now = Date.now()) {
+  const status = classifySourceError(error);
+  if (status === 'http-403' || status === 'http-429') {
+    retailCooldownUntil.set(source, now + RETAIL_COOLDOWN_MS);
+  }
+  return status;
+}
+export function assertRetailNotCoolingDown(source, now = Date.now()) {
+  const remaining = retailCooldownRemainingMs(source, now);
+  if (remaining > 0) {
+    throw new Error(source + ' cooldown (' + Math.ceil(remaining / 60000) + ' min left)');
+  }
+}
+export function resetRetailCooldownForTests() {
+  retailCooldownUntil.clear();
+}
 async function fetchTextLimited(url, fetchTextFn = null, maxBytes = 1000000, extraHeaders = {}) {
   if (fetchTextFn) {
     const text = await fetchTextFn(url, extraHeaders);
@@ -1768,21 +1805,34 @@ export async function fetchWattsJan(jan, fetchTextFn = null) {
 }
 export async function fetchAskulJan(jan, fetchTextFn = null) {
   if (jan.length !== 13) return [];
+  assertRetailNotCoolingDown('アスクル');
   await waitRetailSlots.askul();
   const headers = { 'User-Agent': BROWSER_USER_AGENT, 'Accept-Language': 'ja' };
   const searchUrl = 'https://www.askul.co.jp/ksearch/?fluxSearch=ON&searchWord=' + encodeURIComponent(jan);
-  const codes = parseAskulSearchHtml(await fetchTextLimited(searchUrl, fetchTextFn, 1000000, headers)).slice(0, 5);
+  let codes;
+  try {
+    codes = parseAskulSearchHtml(await fetchTextLimited(searchUrl, fetchTextFn, 1000000, headers)).slice(0, 5);
+  } catch (error) {
+    noteRetailSourceError('アスクル', error);
+    throw error;
+  }
   const hits = [];
+  let firstError = null;
   for (const code of codes) {
     const url = 'https://www.askul.co.jp/p/' + code + '/';
     try {
       hits.push(...parseAskulProductHtml(await fetchTextLimited(url, fetchTextFn, 1000000, headers), jan, url));
-    } catch {
+    } catch (error) {
       // One failing product page (timeout, oversize, 404) must not discard
-      // the hits already collected from the other candidates.
+      // the hits already collected from the other candidates. A 403/429
+      // still starts the cooldown and stops further product fetches.
+      firstError ??= error;
+      const status = noteRetailSourceError('アスクル', error);
+      if (status === 'http-403' || status === 'http-429') break;
       continue;
     }
   }
+  if (!hits.length && firstError) throw firstError;
   hits.sort((a, b) => Number(Boolean(b.price)) - Number(Boolean(a.price)));
   return hits.length ? [hits[0]] : [];
 }
@@ -1837,19 +1887,31 @@ export function parseMonotaroProductHtml(html, jan, url) {
 }
 export async function fetchMonotaroJan(jan, fetchTextFn = null) {
   if (jan.length !== 13) return [];
+  assertRetailNotCoolingDown('モノタロウ');
   await waitRetailSlots.monotaro();
   const headers = { 'User-Agent': BROWSER_USER_AGENT, 'Accept-Language': 'ja' };
   const searchUrl = 'https://www.monotaro.com/s/q-' + encodeURIComponent(jan) + '/';
-  const paths = parseMonotaroSearchHtml(await fetchTextLimited(searchUrl, fetchTextFn, 1000000, headers));
+  let paths;
+  try {
+    paths = parseMonotaroSearchHtml(await fetchTextLimited(searchUrl, fetchTextFn, 1000000, headers));
+  } catch (error) {
+    noteRetailSourceError('モノタロウ', error);
+    throw error;
+  }
   const hits = [];
+  let firstError = null;
   for (const path of paths) {
     const url = 'https://www.monotaro.com/' + path;
     try {
       hits.push(...parseMonotaroProductHtml(await fetchTextLimited(url, fetchTextFn, 1000000, headers), jan, url));
-    } catch {
+    } catch (error) {
+      firstError ??= error;
+      const status = noteRetailSourceError('モノタロウ', error);
+      if (status === 'http-403' || status === 'http-429') break;
       continue;
     }
   }
+  if (!hits.length && firstError) throw firstError;
   hits.sort((a, b) => Number(Boolean(b.price)) - Number(Boolean(a.price)));
   return hits.length ? [hits[0]] : [];
 }
@@ -2632,7 +2694,7 @@ export function mergeSourceResults(jan, sourceEntries, options = {}) {
   const cleanedName = stripInventoryStatus(representative.name);
   return {
     jan,
-    lookupVersion: 21,
+    lookupVersion: 22,
     name: cleanedName,
     shortName: shortenProductName(representative.name, [brand]) || cleanedName,
     maker: brand || '不明',
@@ -2662,7 +2724,7 @@ const brand = majorityBrandFromHits(brandPool);
 const representative = pickPreferredNameHit(newHits.length ? newHits : hits);
 return {
 jan,
-lookupVersion: 21,
+lookupVersion: 22,
 name: stripInventoryStatus(representative.name),
 shortName: shortenProductName(representative.name, [brand]) || stripInventoryStatus(representative.name),
 maker: brand || '不明',
@@ -3229,7 +3291,7 @@ const retailEnabled = options.retailEnabled ?? false;
 const pmdaEnabled = options.pmdaEnabled ?? false;
 if (cache && cache[jan]) {
   if (String(cache[jan].source ?? '').startsWith('Gemini')) delete cache[jan];
-  else if (cache[jan].lookupVersion !== 21 && cache[jan].source !== '手動登録') delete cache[jan];
+  else if (cache[jan].lookupVersion !== 22 && cache[jan].source !== '手動登録') delete cache[jan];
   else {
     const cached = { ...cache[jan], fromCache: true };
     if (options.drugPriceIndex && !cached.drugPrice) {
@@ -3321,7 +3383,7 @@ if (!result) {
 // the digits is usually an unrelated foreign listing.
 return {
   jan,
-  lookupVersion: 21,
+  lookupVersion: 22,
   name: '書誌情報で特定できませんでした',
   shortName: '書誌情報で特定できませんでした',
   maker: '不明',
@@ -3422,8 +3484,13 @@ const [
   aeonEnabled ? fetchAeonHokkaidoJan(jan, fetchTextFn).catch(() => []) : [],
   Promise.all(retailFetchers.map(async ([source, fetcher]) => {
     try { return { source, group: 'retail', hits: await fetcher(jan, fetchTextFn) }; }
-    catch {
+    catch (error) {
       retailTransientError = true;
+      // Record why the source failed (403 vs timeout vs cooldown) so a
+      // later mall-price display can be told apart from a real miss.
+      console.warn('[jan-source] source=' + source + ' jan=' + jan +
+        ' status=' + classifySourceError(error) +
+        ' message=' + String(error?.message ?? error));
       // Askul/Monotaro outrank the malls; if one of them failed
       // transiently (e.g. Askul HTTP 403 from GCP, 2026-12-29), a mall
       // price adopted in its place must not be cached as final.
