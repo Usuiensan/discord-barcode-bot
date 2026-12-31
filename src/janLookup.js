@@ -1519,7 +1519,31 @@ export function extractPageUnitPrice(html, jan) {
 // 2026-12-29 while the same code worked from CT100, so both fetchers send
 // a browser UA like the other personal-use helpers. Request volume stays
 // at one search per lookup.
-const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+// 2026-12-31: Askul also 403s from CT100 (same home line where the user's
+// PC browser opens it fine), so the block is on the bot's request shape,
+// not the line IP. The old UA was Chrome 131 while stable is 159 — a
+// two-year-old browser is itself a bot signal — and the request carried
+// no Sec-Fetch-*, Referer, or Cookie headers. Keep the UA near current
+// stable and send a full browser navigation header set.
+const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+export function browserNavigationHeaders({ referer = null, cookie = null } = {}) {
+  const headers = {
+    'User-Agent': BROWSER_USER_AGENT,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+    'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
+    'Sec-CH-UA': '"Google Chrome";v="159", "Chromium";v="159", "Not?A_Brand";v="24"',
+    'Sec-CH-UA-Mobile': '?0',
+    'Sec-CH-UA-Platform': '"Windows"',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': referer ? 'same-origin' : 'none',
+    'Sec-Fetch-User': '?1',
+    'Upgrade-Insecure-Requests': '1'
+  };
+  if (referer) headers.Referer = referer;
+  if (cookie) headers.Cookie = cookie;
+  return headers;
+}
 
 // Observability + 403 cooldown for the preferred retailers (2026-12-31).
 // Before this, a source failure was swallowed with no record of whether it
@@ -1557,7 +1581,7 @@ export function assertRetailNotCoolingDown(source, now = Date.now()) {
 export function resetRetailCooldownForTests() {
   retailCooldownUntil.clear();
 }
-async function fetchTextLimited(url, fetchTextFn = null, maxBytes = 1000000, extraHeaders = {}) {
+async function fetchTextLimited(url, fetchTextFn = null, maxBytes = 1000000, extraHeaders = {}, options = {}) {
   if (fetchTextFn) {
     const text = await fetchTextFn(url, extraHeaders);
     return String(text ?? '').slice(0, maxBytes);
@@ -1569,7 +1593,19 @@ async function fetchTextLimited(url, fetchTextFn = null, maxBytes = 1000000, ext
     redirect: 'follow',
     signal: AbortSignal.timeout(8000)
   });
-  if (!response.ok) throw new Error('HTTP ' + response.status + ' for ' + parsed.hostname);
+  // Let callers keep session cookies like a browser would (Set-Cookie on
+  // the search response carried into the product page request).
+  options.onResponseHeaders?.(response.headers);
+  if (!response.ok) {
+    // Keep the WAF's fingerprint (Server header + body head) on the error
+    // so a 403 can be told apart by which layer issued it, instead of
+    // being swallowed as a bare status (2026-12-31 Askul diagnosis).
+    const error = new Error('HTTP ' + response.status + ' for ' + parsed.hostname);
+    error.httpStatus = response.status;
+    error.serverHeader = response.headers.get('server') ?? '';
+    error.bodySnippet = htmlToText((await response.text().catch(() => '')).slice(0, 4000)).slice(0, 300);
+    throw error;
+  }
   const finalHost = new URL(response.url || url).hostname;
   if (finalHost !== parsed.hostname) throw new Error('cross-host redirect for ' + parsed.hostname);
   if (!response.body) return (await response.text()).slice(0, maxBytes);
@@ -1803,15 +1839,38 @@ export async function fetchWattsJan(jan, fetchTextFn = null) {
   }
   return [];
 }
+// Session cookies Askul sets, carried across lookups like a returning
+// browser. A cookieless client that only ever deep-links search and
+// product pages is exactly the shape WAF bot rules flag (2026-12-31).
+const askulCookieJar = new Map();
+export function noteAskulResponseHeaders(headers) {
+  const setCookies = typeof headers?.getSetCookie === 'function'
+    ? headers.getSetCookie()
+    : [headers?.get?.('set-cookie')].filter(Boolean);
+  for (const entry of setCookies) {
+    const pair = String(entry).split(';')[0];
+    const eq = pair.indexOf('=');
+    if (eq > 0) askulCookieJar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+  }
+}
+export function askulCookieHeader() {
+  return [...askulCookieJar].map(([name, value]) => name + '=' + value).join('; ') || null;
+}
+export function resetAskulCookiesForTests() {
+  askulCookieJar.clear();
+}
 export async function fetchAskulJan(jan, fetchTextFn = null) {
   if (jan.length !== 13) return [];
   assertRetailNotCoolingDown('アスクル');
   await waitRetailSlots.askul();
-  const headers = { 'User-Agent': BROWSER_USER_AGENT, 'Accept-Language': 'ja' };
   const searchUrl = 'https://www.askul.co.jp/ksearch/?fluxSearch=ON&searchWord=' + encodeURIComponent(jan);
   let codes;
   try {
-    codes = parseAskulSearchHtml(await fetchTextLimited(searchUrl, fetchTextFn, 1000000, headers)).slice(0, 5);
+    codes = parseAskulSearchHtml(await fetchTextLimited(
+      searchUrl, fetchTextFn, 1000000,
+      browserNavigationHeaders({ cookie: askulCookieHeader() }),
+      { onResponseHeaders: noteAskulResponseHeaders }
+    )).slice(0, 5);
   } catch (error) {
     noteRetailSourceError('アスクル', error);
     throw error;
@@ -1819,9 +1878,17 @@ export async function fetchAskulJan(jan, fetchTextFn = null) {
   const hits = [];
   let firstError = null;
   for (const code of codes) {
+    // Space product fetches like the search slot and stop at the first
+    // priced hit: fetching all five candidates back-to-back made one JAN
+    // lookup up to six rapid requests (2026-12-31).
+    await waitRetailSlots.askul();
     const url = 'https://www.askul.co.jp/p/' + code + '/';
     try {
-      hits.push(...parseAskulProductHtml(await fetchTextLimited(url, fetchTextFn, 1000000, headers), jan, url));
+      hits.push(...parseAskulProductHtml(await fetchTextLimited(
+        url, fetchTextFn, 1000000,
+        browserNavigationHeaders({ referer: searchUrl, cookie: askulCookieHeader() }),
+        { onResponseHeaders: noteAskulResponseHeaders }
+      ), jan, url));
     } catch (error) {
       // One failing product page (timeout, oversize, 404) must not discard
       // the hits already collected from the other candidates. A 403/429
@@ -1831,6 +1898,7 @@ export async function fetchAskulJan(jan, fetchTextFn = null) {
       if (status === 'http-403' || status === 'http-429') break;
       continue;
     }
+    if (hits.some((hit) => hit.price)) break;
   }
   if (!hits.length && firstError) throw firstError;
   hits.sort((a, b) => Number(Boolean(b.price)) - Number(Boolean(a.price)));
@@ -3490,7 +3558,9 @@ const [
       // later mall-price display can be told apart from a real miss.
       console.warn('[jan-source] source=' + source + ' jan=' + jan +
         ' status=' + classifySourceError(error) +
-        ' message=' + String(error?.message ?? error));
+        ' message=' + String(error?.message ?? error) +
+        (error?.serverHeader ? ' server=' + error.serverHeader : '') +
+        (error?.bodySnippet ? ' body=' + JSON.stringify(error.bodySnippet) : ''));
       // Askul/Monotaro outrank the malls; if one of them failed
       // transiently (e.g. Askul HTTP 403 from GCP, 2026-12-29), a mall
       // price adopted in its place must not be cached as final.
